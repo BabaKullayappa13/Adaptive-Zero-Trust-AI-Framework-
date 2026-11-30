@@ -8,6 +8,7 @@ import json
 import uuid
 import datetime
 import re
+import sqlite3
 from typing import Optional, List, Dict, Any, Tuple, Union
 from contextlib import asynccontextmanager
 
@@ -126,7 +127,28 @@ class DatabaseConnection:
             cursor = await self.raw_conn.execute(pg_query, converted_params)
             return cursor
         else:
-            cursor = await self.raw_conn.execute(converted_query, converted_params)
+            if not converted_params:
+                try:
+                    cursor = await self.raw_conn.execute(converted_query)
+                    return SQLiteCursorWrapper(cursor)
+                except sqlite3.ProgrammingError as e:
+                    if "You can only execute one statement at a time" in str(e):
+                        cursor = await self.raw_conn.executescript(converted_query)
+                        return SQLiteCursorWrapper(cursor)
+                    raise
+            else:
+                cursor = await self.raw_conn.execute(converted_query, converted_params)
+                return SQLiteCursorWrapper(cursor)
+
+    async def executescript(self, script: str):
+        """Execute multiple SQL statements in a script across PostgreSQL or SQLite"""
+        converted_script = self._convert_query(script)
+        if self.is_postgres:
+            pg_query = self._convert_query_postgres(script)
+            cursor = await self.raw_conn.execute(pg_query)
+            return cursor
+        else:
+            cursor = await self.raw_conn.executescript(converted_script)
             return SQLiteCursorWrapper(cursor)
 
     async def commit(self):
@@ -1130,7 +1152,9 @@ class DatabaseManager:
                         status TEXT DEFAULT 'PENDING',
                         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     );
+                """)
 
+                await conn.execute("""
                     CREATE TABLE IF NOT EXISTS webauthn_credentials (
                         id TEXT PRIMARY KEY,
                         user_id TEXT NOT NULL,
@@ -1143,7 +1167,9 @@ class DatabaseManager:
                         last_used_at TEXT,
                         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     );
+                """)
 
+                await conn.execute("""
                     CREATE TABLE IF NOT EXISTS webauthn_challenges (
                         id TEXT PRIMARY KEY,
                         user_id TEXT,
