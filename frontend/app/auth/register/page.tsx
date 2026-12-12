@@ -85,7 +85,7 @@ export default function RegisterPage() {
           </div>
         </div>
 
-        <p className="text-xs text-slate-600">Enterprise Security Standard ? Never Trust, Always Verify</p>
+        <p className="text-xs text-slate-600">Enterprise Security Standard — Never Trust, Always Verify</p>
       </section>
 
       {/* Right Form */}
@@ -167,7 +167,7 @@ export default function RegisterPage() {
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="????????????"
+                    placeholder="••••••••••••"
                     required
                     className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                   />
@@ -184,7 +184,7 @@ export default function RegisterPage() {
                     type="password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="????????????"
+                    placeholder="••••••••••••"
                     required
                     className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                   />

@@ -4,16 +4,20 @@ Supports both PostgreSQL (Neon / cloud) and local SQLite fallback for 100% zero-
 """
 
 import os
+import asyncio
 import json
 import uuid
 import datetime
 import re
 import sqlite3
+import threading
 from typing import Optional, List, Dict, Any, Tuple, Union
 from contextlib import asynccontextmanager
 
 import sys
+from urllib.parse import urlparse
 from dotenv import load_dotenv, find_dotenv
+from neon_network import resolve_host, classify_neon_error
 
 # Load environment variables from .env (checks current directory and parent directories)
 load_dotenv(find_dotenv())
@@ -69,20 +73,23 @@ class DatabaseConnection:
         # Replace TRUE/FALSE literals with 1/0
         converted = re.sub(r"\bTRUE\b", "1", converted, flags=re.IGNORECASE)
         converted = re.sub(r"\bFALSE\b", "0", converted, flags=re.IGNORECASE)
-        # Replace NOW() with CURRENT_TIMESTAMP
+        # Replace INTERVAL expressions BEFORE converting NOW() so both NOW() and CURRENT_TIMESTAMP match
+        def _interval_repl(match: re.Match) -> str:
+            sign = "+" if match.group(1) == "+" else "-"
+            amount = match.group(2)
+            unit = match.group(3).lower()
+            if not unit.endswith("s"):
+                unit += "s"
+            return f"datetime('now', '{sign}{amount} {unit}')"
+
+        converted = re.sub(
+            r"(?:NOW\(\)|CURRENT_TIMESTAMP)\s*([+-])\s*INTERVAL\s*'(\d+)\s*(seconds?|minutes?|hours?|days?)'",
+            _interval_repl,
+            converted,
+            flags=re.IGNORECASE,
+        )
+        # Replace remaining NOW() with CURRENT_TIMESTAMP
         converted = re.sub(r"\bNOW\(\)", "CURRENT_TIMESTAMP", converted, flags=re.IGNORECASE)
-        # Replace INTERVAL 'X hours/minutes/days' with datetime modifiers if needed
-        converted = re.sub(r"NOW\(\)\s*\+\s*INTERVAL\s*'(\d+)\s*hours?'", r"datetime('now', '+\1 hours')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"NOW\(\)\s*\+\s*INTERVAL\s*'(\d+)\s*minutes?'", r"datetime('now', '+\1 minutes')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"NOW\(\)\s*\+\s*INTERVAL\s*'(\d+)\s*days?'", r"datetime('now', '+\1 days')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"NOW\(\)\s*-\s*INTERVAL\s*'(\d+)\s*hours?'", r"datetime('now', '-\1 hours')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"NOW\(\)\s*-\s*INTERVAL\s*'(\d+)\s*minutes?'", r"datetime('now', '-\1 minutes')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"NOW\(\)\s*-\s*INTERVAL\s*'(\d+)\s*days?'", r"datetime('now', '-\1 days')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"CURRENT_TIMESTAMP\s*\+\s*INTERVAL\s*'(\d+)\s*hours?'", r"datetime('now', '+\1 hours')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"CURRENT_TIMESTAMP\s*\+\s*INTERVAL\s*'(\d+)\s*minutes?'", r"datetime('now', '+\1 minutes')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"CURRENT_TIMESTAMP\s*-\s*INTERVAL\s*'(\d+)\s*hours?'", r"datetime('now', '-\1 hours')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"CURRENT_TIMESTAMP\s*-\s*INTERVAL\s*'(\d+)\s*minutes?'", r"datetime('now', '-\1 minutes')", converted, flags=re.IGNORECASE)
-        converted = re.sub(r"CURRENT_TIMESTAMP\s*-\s*INTERVAL\s*'(\d+)\s*days?'", r"datetime('now', '-\1 days')", converted, flags=re.IGNORECASE)
         # Remove JSON cast like '{}'::jsonb or %s::jsonb
         converted = re.sub(r"::jsonb?", "", converted)
         return converted
@@ -183,6 +190,103 @@ class SQLiteCursorWrapper:
         return self.cursor.lastrowid
 
 
+class _ThreadPsycopgCursor:
+    """Async wrapper around sync psycopg.Cursor for Windows ProactorEventLoop compatibility."""
+
+    def __init__(self, cursor, lock: threading.Lock):
+        self._cursor = cursor
+        self._lock = lock
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.close()
+
+    async def execute(self, query: str, params=None):
+        def _run():
+            with self._lock:
+                self._cursor.execute(query, params)
+        await asyncio.to_thread(_run)
+        return self
+
+    async def fetchone(self):
+        def _run():
+            with self._lock:
+                return self._cursor.fetchone()
+        return await asyncio.to_thread(_run)
+
+    async def fetchall(self):
+        def _run():
+            with self._lock:
+                return self._cursor.fetchall()
+        return await asyncio.to_thread(_run)
+
+    async def close(self):
+        def _run():
+            with self._lock:
+                self._cursor.close()
+        await asyncio.to_thread(_run)
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
+
+
+class _ThreadPsycopgConn:
+    """Async wrapper around sync psycopg.Connection when running under Windows ProactorEventLoop."""
+
+    def __init__(self, sync_conn):
+        self._conn = sync_conn
+        self._lock = threading.Lock()
+
+    async def execute(self, query: str, params=None):
+        def _run():
+            with self._lock:
+                return self._conn.execute(query, params)
+        cur = await asyncio.to_thread(_run)
+        return _ThreadPsycopgCursor(cur, self._lock)
+
+    def cursor(self):
+        return _ThreadPsycopgCursor(self._conn.cursor(), self._lock)
+
+    async def commit(self):
+        def _run():
+            with self._lock:
+                self._conn.commit()
+        await asyncio.to_thread(_run)
+
+    async def rollback(self):
+        def _run():
+            with self._lock:
+                self._conn.rollback()
+        await asyncio.to_thread(_run)
+
+    async def close(self):
+        def _run():
+            with self._lock:
+                self._conn.close()
+        await asyncio.to_thread(_run)
+
+    @property
+    def broken(self):
+        return getattr(self._conn, "broken", False)
+
+    @property
+    def closed(self):
+        return getattr(self._conn, "closed", False)
+
+
+def _is_proactor_loop() -> bool:
+    try:
+        proactor_cls = getattr(asyncio, "ProactorEventLoop", None)
+        if proactor_cls is None:
+            return False
+        return isinstance(asyncio.get_running_loop(), proactor_cls)
+    except RuntimeError:
+        return False
+
+
 class DatabaseManager:
     """Manages pool/connections and schema initialization with zero-leak async queue"""
 
@@ -190,6 +294,10 @@ class DatabaseManager:
         self.is_postgres = IS_POSTGRES
         self._pool_queue: Optional[asyncio.Queue] = None
         self._max_size = int(os.getenv("DB_POOL_MAX_SIZE", "10"))
+        self._initialized = False
+        self._initializing = False
+        self._pg_dns_source: Optional[str] = None
+        self._pg_last_error: Optional[Dict[str, str]] = None
         if self.is_postgres and DATABASE_URL:
             if any(h in DATABASE_URL for h in ("neon.tech", "neon.database")) and "sslmode=" not in DATABASE_URL:
                 self._conn_url = DATABASE_URL + ("&sslmode=require" if "?" in DATABASE_URL else "?sslmode=require")
@@ -199,46 +307,90 @@ class DatabaseManager:
             self._conn_url = None
 
     async def _create_pg_connection(self):
-        """Create a single healthy psycopg.AsyncConnection"""
+        """Create a single healthy psycopg connection with DoH hostaddr fallback and ProactorEventLoop compatibility."""
         import psycopg
-        conn = await psycopg.AsyncConnection.connect(self._conn_url, connect_timeout=15, autocommit=True)
-        return conn
+        use_thread_sync = _is_proactor_loop()
+
+        async def _connect(**extra_kwargs):
+            if use_thread_sync:
+                sync_conn = await asyncio.to_thread(
+                    psycopg.connect,
+                    self._conn_url,
+                    connect_timeout=15,
+                    autocommit=True,
+                    **extra_kwargs,
+                )
+                return _ThreadPsycopgConn(sync_conn)
+            return await psycopg.AsyncConnection.connect(
+                self._conn_url,
+                connect_timeout=15,
+                autocommit=True,
+                **extra_kwargs,
+            )
+
+        try:
+            conn = await _connect()
+            self._pg_dns_source = self._pg_dns_source or "system_dns"
+            self._pg_last_error = None
+            return conn
+        except Exception as exc:
+            low = str(exc).lower()
+            is_dns_err = "11001" in low or "getaddrinfo" in low or "name or service not known" in low or "could not translate host name" in low
+            if is_dns_err and self._conn_url:
+                parsed = urlparse(self._conn_url)
+                host = parsed.hostname
+                port = parsed.port or 5432
+                if host:
+                    resolved_ip, dns_source = resolve_host(host, port, force_refresh=True)
+                    self._pg_dns_source = dns_source
+                    conn = await _connect(hostaddr=resolved_ip)
+                    self._pg_last_error = None
+                    return conn
+            self._pg_last_error = classify_neon_error(exc, self._conn_url or "")
+            raise
 
     async def initialize(self):
         """Initialize database connection pool and schema"""
-        if self.is_postgres and DATABASE_URL:
-            try:
-                import psycopg
-                if any(h in DATABASE_URL for h in ("neon.tech", "neon.database")) and "sslmode=" not in DATABASE_URL:
-                    self._conn_url = DATABASE_URL + ("&sslmode=require" if "?" in DATABASE_URL else "?sslmode=require")
-                else:
-                    self._conn_url = DATABASE_URL
+        if self._initialized or self._initializing:
+            return
+        self._initializing = True
+        try:
+            if self.is_postgres and DATABASE_URL:
+                try:
+                    import psycopg
+                    if any(h in DATABASE_URL for h in ("neon.tech", "neon.database")) and "sslmode=" not in DATABASE_URL:
+                        self._conn_url = DATABASE_URL + ("&sslmode=require" if "?" in DATABASE_URL else "?sslmode=require")
+                    else:
+                        self._conn_url = DATABASE_URL
 
-                # Test initial connection
-                test_conn = await self._create_pg_connection()
-                async with test_conn.cursor() as cur:
-                    await cur.execute("SELECT 1;")
-                
-                self._pool_queue = asyncio.Queue(maxsize=self._max_size)
-                await self._pool_queue.put(test_conn)
-                print(f"[Database] Connected to PostgreSQL (Neon Cloud) successfully.")
-            except Exception as e:
+                    # Test initial connection
+                    test_conn = await self._create_pg_connection()
+                    async with test_conn.cursor() as cur:
+                        await cur.execute("SELECT 1;")
+                    
+                    self._pool_queue = asyncio.Queue(maxsize=self._max_size)
+                    await self._pool_queue.put(test_conn)
+                    print(f"[Database] Connected to PostgreSQL (Neon Cloud) successfully (dns={self._pg_dns_source or 'system_dns'}).")
+                except Exception as e:
+                    self._pg_last_error = classify_neon_error(e, self._conn_url or "")
+                    env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
+                    if env in ("production", "prod"):
+                        raise RuntimeError(f"[Database] FATAL: PostgreSQL connection failed in production ({self._pg_last_error['message']}). Failing closed.")
+                    print(f"[Database] PostgreSQL connection failed ({self._pg_last_error['category']}: {e}). Falling back to local SQLite.")
+                    self.is_postgres = False
+
+            if not self.is_postgres:
                 env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
                 if env in ("production", "prod"):
-                    raise RuntimeError(f"[Database] FATAL: PostgreSQL connection failed in production ({e}). Failing closed.")
-                print(f"[Database] PostgreSQL connection failed ({e}). Falling back to local SQLite.")
-                self.is_postgres = False
+                    raise RuntimeError("[Database] FATAL: Local SQLite database cannot be used in production. PostgreSQL is required.")
+                import aiosqlite
+                os.makedirs(os.path.dirname(os.path.abspath(SQLITE_DB_PATH)), exist_ok=True)
+                print(f"[Database] Using SQLite at: {SQLITE_DB_PATH}")
 
-        if not self.is_postgres:
-            env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
-            if env in ("production", "prod"):
-                raise RuntimeError("[Database] FATAL: Local SQLite database cannot be used in production. PostgreSQL is required.")
-            import aiosqlite
-            os.makedirs(os.path.dirname(os.path.abspath(SQLITE_DB_PATH)), exist_ok=True)
-            print(f"[Database] Using SQLite at: {SQLITE_DB_PATH}")
-
-        # Run schema migrations / table setup
-        await self._ensure_tables()
+            # Run schema migrations / table setup
+            await self._ensure_tables()
+        finally:
+            self._initializing = False
 
     async def close(self):
         """Close all connections in pool"""
@@ -253,6 +405,8 @@ class DatabaseManager:
     @asynccontextmanager
     async def get_connection(self):
         """Context manager for acquiring and returning a database connection"""
+        if not self._initialized and not self._initializing:
+            await self.initialize()
         if self.is_postgres and self._conn_url:
             raw_conn = None
             try:
@@ -288,8 +442,10 @@ class DatabaseManager:
                 raise e
         else:
             import aiosqlite
-            async with aiosqlite.connect(SQLITE_DB_PATH) as raw_conn:
+            async with aiosqlite.connect(SQLITE_DB_PATH, timeout=30.0) as raw_conn:
                 raw_conn.row_factory = aiosqlite.Row
+                await raw_conn.execute("PRAGMA journal_mode=WAL;")
+                await raw_conn.execute("PRAGMA busy_timeout=15000;")
                 yield DatabaseConnection(raw_conn, is_postgres=False)
 
     async def check_health(self) -> Dict[str, Any]:
@@ -299,7 +455,8 @@ class DatabaseManager:
             return {
                 "status": "unhealthy",
                 "database": "DATABASE_URL missing",
-                "connected": False
+                "connected": False,
+                "error_category": "unconfigured",
             }
         try:
             async with self.get_connection() as conn:
@@ -309,13 +466,18 @@ class DatabaseManager:
                 "status": "healthy",
                 "database": "connected",
                 "engine": "postgresql" if self.is_postgres else "sqlite",
-                "connected": True
+                "dns_source": self._pg_dns_source if self.is_postgres else "local",
+                "fallback_reason": self._pg_last_error.get("category") if (not self.is_postgres and self._pg_last_error) else None,
+                "connected": True,
             }
         except Exception as e:
+            diag = classify_neon_error(e, self._conn_url or "")
             return {
                 "status": "unhealthy",
-                "database": "Database connection failed",
-                "connected": False
+                "database": diag["message"],
+                "error_category": diag["category"],
+                "dns_source": self._pg_dns_source,
+                "connected": False,
             }
 
     async def _ensure_tables(self):
@@ -368,6 +530,15 @@ class DatabaseManager:
                         expires_at TIMESTAMPTZ NOT NULL,
                         used_at TIMESTAMPTZ,
                         created_at TIMESTAMPTZ DEFAULT NOW()
+                    );
+
+                    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        used_at TIMESTAMPTZ,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
 
                     DROP TABLE IF EXISTS captcha_challenges;
@@ -782,6 +953,17 @@ class DatabaseManager:
                         expires_at TEXT NOT NULL,
                         used_at TEXT,
                         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                    );
+                """)
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id TEXT NOT NULL,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        expires_at TEXT NOT NULL,
+                        used_at TEXT,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     );
                 """)
@@ -1314,7 +1496,8 @@ class DatabaseManager:
                     "ALTER TABLE users ADD COLUMN face_enrolled INTEGER DEFAULT 0",
                     "ALTER TABLE users ADD COLUMN face_enrolled_at TEXT",
                     "CREATE TABLE IF NOT EXISTS webauthn_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, sign_count INTEGER DEFAULT 0, transports TEXT, nickname TEXT DEFAULT 'Biometric Passkey', aaguid TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, last_used_at TEXT, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)",
-                    "CREATE TABLE IF NOT EXISTS webauthn_challenges (id TEXT PRIMARY KEY, user_id TEXT, challenge TEXT NOT NULL, ceremony_type TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+                    "CREATE TABLE IF NOT EXISTS webauthn_challenges (id TEXT PRIMARY KEY, user_id TEXT, challenge TEXT NOT NULL, ceremony_type TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)",
+                    "CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)"
                 ]
                 for stmt in sqlite_migrations:
                     try:

@@ -1,9 +1,9 @@
 'use client'
 
 import Link from 'next/link'
-import { FormEvent, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 
 export default function ResetPasswordPage() {
   const router = useRouter()
@@ -13,6 +13,15 @@ export default function ResetPasswordPage() {
   const [confirmation, setConfirmation] = useState('')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const emailParam = params.get('email')
+    const tokenParam = params.get('token')
+    if (emailParam) setEmail(emailParam)
+    if (tokenParam) setToken(tokenParam)
+  }, [])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -24,9 +33,11 @@ export default function ResetPasswordPage() {
       await apiClient.resetPassword(email, token, password)
       router.replace('/auth/login?reset=success')
     } catch (requestError: any) {
-      setError(requestError?.response?.status === 429
-        ? 'Too many requests. Please wait and try again.'
-        : 'Unable to reset your password. The link may be invalid or expired.')
+      setError(
+        requestError?.response?.status === 429
+          ? 'Too many requests. Please wait and try again.'
+          : getApiErrorMessage(requestError, 'Unable to reset your password. The link may be invalid or expired.')
+      )
     } finally {
       setIsLoading(false)
     }

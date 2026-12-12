@@ -7,10 +7,12 @@ from typing import Optional, Dict, Any, Union
 import bcrypt
 import jwt
 from jwt import PyJWKClient, PyJWKClientError
+from urllib.parse import urlparse
 import pyotp
 from dotenv import load_dotenv
 from fastapi import HTTPException, Security, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from neon_network import create_resilient_sync_client, classify_neon_error, resolve_host
 
 load_dotenv()
 
@@ -36,14 +38,27 @@ NEON_AUTH_AUDIENCE = os.getenv("NEON_AUTH_AUDIENCE")
 _jwks_clients: Dict[str, PyJWKClient] = {}
 
 
+class ResilientPyJWKClient(PyJWKClient):
+    """PyJWKClient that falls back to RFC 8484 DoH when OS DNS refuses Neon host lookups."""
+
+    def fetch_data(self) -> Any:
+        try:
+            with create_resilient_sync_client(timeout=float(self.timeout or 10)) as client:
+                resp = client.get(self.uri, headers=self.headers or {})
+                resp.raise_for_status()
+                return resp.json()
+        except Exception as e:
+            raise PyJWKClientError(f'Fail to fetch data from the url, err: "{e}"') from e
+
+
 def get_jwks_client(jwks_url: Optional[str] = None) -> Optional[PyJWKClient]:
-    """Get or initialize cached PyJWKClient with key rotation support"""
+    """Get or initialize cached ResilientPyJWKClient with key rotation support"""
     target_url = jwks_url or NEON_AUTH_JWKS_URL
     if not target_url:
         return None
     if target_url not in _jwks_clients:
         try:
-            _jwks_clients[target_url] = PyJWKClient(target_url, cache_jwk_set=True, lifespan=3600)
+            _jwks_clients[target_url] = ResilientPyJWKClient(target_url, cache_jwk_set=True, lifespan=3600)
         except Exception as e:
             print(f"[Security] Failed to initialize PyJWKClient for {target_url}: {e}")
             return None
@@ -56,9 +71,15 @@ def get_jwks_status() -> Dict[str, Any]:
     key_ids = []
     supported_algorithms = ["EdDSA", "RS256", "ES256"]
     reachable = False
-    
+    dns_source = None
+    error_category = None
+    error_detail = None
+
     if NEON_AUTH_JWKS_URL:
         try:
+            parsed = urlparse(NEON_AUTH_JWKS_URL)
+            if parsed.hostname:
+                _, dns_source = resolve_host(parsed.hostname, parsed.port or 443)
             client = get_jwks_client()
             if client:
                 jwk_set = client.get_jwk_set()
@@ -67,6 +88,9 @@ def get_jwks_status() -> Dict[str, Any]:
                 reachable = True
         except Exception as e:
             reachable = False
+            diag = classify_neon_error(e, NEON_AUTH_JWKS_URL)
+            error_category = diag["category"]
+            error_detail = diag["message"]
 
     return {
         "status": "healthy" if (NEON_AUTH_JWKS_URL and reachable) else ("configured" if NEON_AUTH_JWKS_URL else "unconfigured"),
@@ -78,6 +102,9 @@ def get_jwks_status() -> Dict[str, Any]:
         "algorithm": "RS256",
         "algorithms_supported": supported_algorithms,
         "reachable": reachable,
+        "dns_source": dns_source,
+        "error_category": error_category,
+        "error_detail": error_detail,
         "active_keys_count": active_keys,
         "key_ids": key_ids
     }

@@ -5,7 +5,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
-from email_service import EmailDeliveryError, send_password_reset_email
+from email_service import EmailDeliveryError, email_service_configured, send_password_reset_email
 
 class PasswordResetService:
     """Handle password reset flow"""
@@ -15,12 +15,15 @@ class PasswordResetService:
 
     async def generate_reset_token(self, email: str) -> Optional[Tuple[str, str]]:
         """Generate password reset token for email"""
+        if not email_service_configured():
+            raise EmailDeliveryError("Email service is not configured")
+        email_clean = email.strip().lower()
         try:
-            async with await self.db_connect() as conn:
+            async with self.db_connect() as conn:
                 # Find user by email
                 result = await conn.execute(
                     "SELECT id FROM users WHERE email = %s",
-                    (email,)
+                    (email_clean,)
                 )
                 user = await result.fetchone()
                 
@@ -53,26 +56,31 @@ class PasswordResetService:
                 try:
                     await send_password_reset_email(recipient=email.strip().lower(), token=token)
                 except EmailDeliveryError:
-                    # Do not expose the token or claim delivery succeeded.
+                    # Clean up undelivered token and propagate explicit delivery error
+                    await conn.execute("DELETE FROM password_reset_tokens WHERE token_hash = %s", (token_hash,))
+                    await conn.commit()
                     print("[v0] EMAIL_OTP_FAILED purpose=PASSWORD_RESET")
                     raise
 
                 print("[v0] EMAIL_OTP_SENT purpose=PASSWORD_RESET")
                 return token, user_id
+        except EmailDeliveryError:
+            raise
         except Exception as e:
             print(f"[v0] Password reset error: {e}")
             return None, None
 
     async def verify_reset_token(self, email: str, token: str) -> Optional[str]:
         """Verify password reset token and return user_id if valid"""
+        email_clean = email.strip().lower()
         try:
             token_hash = hashlib.sha256(token.encode()).hexdigest()
             
-            async with await self.db_connect() as conn:
+            async with self.db_connect() as conn:
                 # Find user by email
                 result = await conn.execute(
                     "SELECT id FROM users WHERE email = %s",
-                    (email,)
+                    (email_clean,)
                 )
                 user = await result.fetchone()
                 
@@ -100,17 +108,18 @@ class PasswordResetService:
 
     async def reset_password(self, email: str, token: str, new_password: str) -> bool:
         """Reset user password"""
+        email_clean = email.strip().lower()
         try:
             from security import hash_password
             
             token_hash = hashlib.sha256(token.encode()).hexdigest()
             password_hash = hash_password(new_password)
             
-            async with await self.db_connect() as conn:
+            async with self.db_connect() as conn:
                 # Find user by email
                 result = await conn.execute(
                     "SELECT id FROM users WHERE email = %s",
-                    (email,)
+                    (email_clean,)
                 )
                 user = await result.fetchone()
                 
@@ -147,6 +156,13 @@ class PasswordResetService:
                     "UPDATE auth_sessions SET revoked_at = NOW() WHERE user_id = %s AND revoked_at IS NULL",
                     (user_id,),
                 )
+                try:
+                    await conn.execute(
+                        "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE user_id = %s AND is_active = TRUE",
+                        (user_id,),
+                    )
+                except Exception:
+                    pass
                 await conn.commit()
                 return True
         except Exception as e:

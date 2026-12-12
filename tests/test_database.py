@@ -29,11 +29,16 @@ async def test_critical_tables_exist():
     """Verify all critical framework tables exist in schema"""
     await db_manager.initialize()
     async with db_manager.get_connection() as conn:
-        res = await conn.execute(
-            """SELECT table_name 
-               FROM information_schema.tables 
-               WHERE table_schema = 'public'"""
-        )
+        if db_manager.is_postgres:
+            res = await conn.execute(
+                """SELECT table_name 
+                   FROM information_schema.tables 
+                   WHERE table_schema = 'public'"""
+            )
+        else:
+            res = await conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
         rows = await res.fetchall()
         table_names = {r[0].lower() for r in rows}
 
@@ -50,7 +55,8 @@ async def test_critical_tables_exist():
             "federated_models",
             "cloud_configurations",
             "email_verification_tokens",
-            "pin_reset_tokens"
+            "pin_reset_tokens",
+            "password_reset_tokens"
         ]
 
         for table in required_tables:

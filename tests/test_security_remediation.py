@@ -186,7 +186,7 @@ async def test_session_isolation_and_lock_lifecycle():
             chk = await conn.execute("SELECT session_status, is_active FROM user_sessions WHERE id = %s", (sid,))
             s_data = await chk.fetchone()
             assert s_data[0] == "ACTIVE"
-            assert s_data[1] is True
+            assert bool(s_data[1]) is True
             
             # Transition to LOCKED
             await conn.execute("UPDATE user_sessions SET session_status = 'LOCKED', locked_at = NOW() WHERE id = %s", (sid,))
@@ -203,7 +203,7 @@ async def test_session_isolation_and_lock_lifecycle():
             chk3 = await conn.execute("SELECT session_status, is_active FROM user_sessions WHERE id = %s", (sid,))
             s_data3 = await chk3.fetchone()
             assert s_data3[0] == "REVOKED"
-            assert s_data3[1] is False
+            assert bool(s_data3[1]) is False
         finally:
             # Clean up
             await conn.execute("DELETE FROM user_sessions WHERE id = %s", (sid,))

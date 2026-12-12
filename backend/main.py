@@ -30,6 +30,13 @@ from pydantic import BaseModel, EmailStr, Field
 import numpy as np
 
 import httpx
+from neon_network import (
+    create_resilient_async_client,
+    classify_neon_error,
+    diagnose_neon_http_endpoint,
+)
+from email_service import EmailDeliveryError, email_service_configured, send_email
+from password_reset import PasswordResetService
 
 from database import db_manager, get_db, DatabaseConnection
 from security import (
@@ -77,6 +84,7 @@ from security_pipeline import SecurityEventPipeline
 security_pipeline = SecurityEventPipeline(db_connect, trust_risk_engine, xai_service, policy_engine, hybrid_cloud_service)
 from image_classifier import ImageClassifierService
 image_classifier_service = ImageClassifierService(db_connect)
+password_reset_service = PasswordResetService(db_connect)
 
 # ============================================================================
 # PYDANTIC SCHEMAS
@@ -202,6 +210,14 @@ class StepUpVerifyRequest(BaseModel):
 class RefreshTokenRequest(BaseModel):
     refresh_token: str
 
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    token: str = Field(..., min_length=8)
+    new_password: str = Field(..., min_length=8)
+
 class ContinuousTelemetryRequest(BaseModel):
     session_id: int
     telemetry: Dict[str, Any]
@@ -255,10 +271,16 @@ app = FastAPI(
 )
 
 # CORS Middleware (Strict explicit origins - no wildcard credentials)
-_origins_env = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+_app_env = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
+_default_origins = (
+    "http://localhost:3000,http://127.0.0.1:3000"
+    if _app_env in ("production", "prod")
+    else "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001"
+)
+_origins_env = os.getenv("ALLOWED_ORIGINS", _default_origins)
 ALLOWED_ORIGINS = [o.strip() for o in _origins_env.split(",") if o.strip() and o.strip() != "*"]
 if not ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    ALLOWED_ORIGINS = [o.strip() for o in _default_origins.split(",")]
 
 app.add_middleware(
     CORSMiddleware,
@@ -344,6 +366,29 @@ async def jwks_health():
     from security import get_jwks_status
     return get_jwks_status()
 
+@app.get("/health/neon-auth", tags=["Health"])
+@app.get("/api/health/neon-auth", tags=["Health"])
+async def neon_auth_health():
+    """Active DNS/TLS/HTTPS diagnostic check for Neon Auth & email delivery"""
+    from security import get_jwks_status
+    endpoint_diag = await asyncio.to_thread(diagnose_neon_http_endpoint, NEON_AUTH_URL, "/ok", 6.0)
+    jwks_diag = get_jwks_status()
+    payload = {
+        "status": "healthy" if endpoint_diag.get("reachable") else ("unconfigured" if not endpoint_diag.get("configured") else "unhealthy"),
+        "neon_auth": endpoint_diag,
+        "jwks": {
+            "status": jwks_diag.get("status"),
+            "reachable": jwks_diag.get("reachable"),
+            "active_keys_count": jwks_diag.get("active_keys_count"),
+            "dns_source": jwks_diag.get("dns_source"),
+            "error_category": jwks_diag.get("error_category"),
+        },
+        "smtp_configured": email_service_configured(),
+    }
+    if endpoint_diag.get("configured") and not endpoint_diag.get("reachable"):
+        return JSONResponse(status_code=503, content=payload)
+    return payload
+
 @app.get("/health/admin", tags=["Health"])
 @app.get("/api/health/admin", tags=["Health"])
 async def admin_health():
@@ -388,7 +433,7 @@ async def register_user(req: UserRegisterRequest, conn: DatabaseConnection = Dep
     # 2. Register with real Neon Auth and trigger email dispatch
     if NEON_AUTH_URL:
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
+            async with create_resilient_async_client(timeout=12.0) as client:
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/sign-up/email",
                     json={
@@ -430,7 +475,8 @@ async def register_user(req: UserRegisterRequest, conn: DatabaseConnection = Dep
         except HTTPException:
             raise
         except Exception as e:
-            raise HTTPException(status_code=502, detail=f"Neon Auth dispatch failed: {str(e)}")
+            diag = classify_neon_error(e, NEON_AUTH_URL)
+            raise HTTPException(status_code=502, detail=f"Neon Auth dispatch failed ({diag['category']}): {diag['message']}")
 
     # 3. Store user record in PostgreSQL users table
     await conn.execute(
@@ -481,7 +527,7 @@ async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnectio
 
     if code_raw:
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
+            async with create_resilient_async_client(timeout=12.0) as client:
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/email-otp/verify-email",
                     json={"email": email_clean, "otp": code_raw},
@@ -512,18 +558,20 @@ async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnectio
         except HTTPException:
             raise
         except Exception as e:
+            diag = classify_neon_error(e, NEON_AUTH_URL)
             return JSONResponse(
                 status_code=502,
                 content={
                     "success": False,
                     "email_verified": False,
-                    "message": f"Failed to connect to Neon Auth: {str(e)}"
+                    "error_category": diag["category"],
+                    "message": f"Failed to connect to Neon Auth ({diag['category']}): {diag['message']}"
                 }
             )
     elif req.token:
         # Fallback for link token if accessed
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
+            async with create_resilient_async_client(timeout=12.0) as client:
                 resp = await client.get(
                     f"{NEON_AUTH_URL}/verify-email",
                     params={"token": req.token, "callbackURL": f"{FRONTEND_URL}/verify-email"},
@@ -540,12 +588,14 @@ async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnectio
                         }
                     )
         except Exception as e:
+            diag = classify_neon_error(e, NEON_AUTH_URL)
             return JSONResponse(
                 status_code=502,
                 content={
                     "success": False,
                     "email_verified": False,
-                    "message": f"Neon Auth verification failed: {str(e)}"
+                    "error_category": diag["category"],
+                    "message": f"Neon Auth verification failed ({diag['category']}): {diag['message']}"
                 }
             )
     else:
@@ -673,7 +723,7 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, conn: D
         raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured.")
 
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with create_resilient_async_client(timeout=12.0) as client:
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/send-verification-otp",
                 json={"email": email_clean, "type": "email-verification"},
@@ -692,7 +742,8 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, conn: D
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=502, detail="Unable to send verification code. Please try again later.")
+        diag = classify_neon_error(e, NEON_AUTH_URL)
+        raise HTTPException(status_code=502, detail=f"Neon Auth verification dispatch failed ({diag['category']}): {diag['message']}")
 
     await conn.execute(
         """INSERT INTO audit_logs (id, user_id, action_type, status, details, created_at)
@@ -1114,8 +1165,9 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
             else:
                 raise HTTPException(status_code=401, detail="MFA challenge has not been verified. Secure PIN required.")
 
-        # Mark challenge as consumed (single-use enforcement)
+        # Mark challenge as consumed (single-use enforcement) and commit to release SQLite lock
         await conn.execute("UPDATE mfa_challenges SET consumed_at = NOW(), status = 'VERIFIED' WHERE id = %s", (c_id,))
+        await conn.commit()
 
     device_info = req.device_info or {"user_agent": user_agent}
     location_info = req.location_info or {}
@@ -1128,6 +1180,27 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
         ip_address=ip_address,
         telemetry=req.telemetry
     )
+
+    if session_res.get("policy_decision") == "DENY":
+        await conn.execute(
+            "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE id = %s",
+            (session_res["session_id"],)
+        )
+        await conn.execute(
+            """INSERT INTO audit_logs 
+               (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+               VALUES (%s, %s, 'LOGIN_DENIED_BY_POLICY', 'FAILURE', 'CRITICAL', 'UNTRUSTED', %s, %s, NOW())""",
+            (str(uuid.uuid4()), user_id, ip_address, {
+                "session_id": session_res["session_id"],
+                "risk_score": session_res["risk_score"],
+                "policy_decision": "DENY"
+            })
+        )
+        await conn.commit()
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied by Zero Trust Security Policy due to critical risk evaluation."
+        )
 
     # Authoritative role from database
     access_token = create_access_token(
@@ -1341,7 +1414,13 @@ async def verify_pin_challenge(req: PinVerifyRequest, request: Request, conn: Da
 
 @app.post("/api/auth/forgot-secure-pin", tags=["Authentication"])
 async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, conn: DatabaseConnection = Depends(get_db)):
-    """Initiate secure recovery flow for forgotten PIN"""
+    """Initiate secure recovery flow for forgotten PIN via configured transactional email."""
+    if not email_service_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="PIN recovery email delivery is unavailable because SMTP is not configured on the server."
+        )
+
     email_clean = req.email.strip().lower()
     res = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
     user = await res.fetchone()
@@ -1364,6 +1443,23 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, conn: Database
            VALUES (%s, %s, %s, %s, %s, NOW())""",
         (user_id, email_clean, token_hash, recovery_code, expires_at)
     )
+    await conn.commit()
+
+    try:
+        await send_email(
+            recipient=email_clean,
+            subject="Your Adaptive Zero Trust Secure PIN recovery code",
+            text=(
+                "Hello,\n\n"
+                f"Your 6-digit Secure PIN recovery code is: {recovery_code}\n\n"
+                "This code expires in 15 minutes. If you did not request this, ignore this email."
+            ),
+        )
+    except EmailDeliveryError as exc:
+        await conn.execute("DELETE FROM pin_reset_tokens WHERE token_hash = %s", (token_hash,))
+        await conn.commit()
+        raise HTTPException(status_code=503, detail=f"Failed to deliver PIN recovery email: {exc}")
+
     await conn.execute(
         """INSERT INTO audit_logs (id, user_id, action_type, status, details, created_at)
            VALUES (%s, %s, 'FORGOT_PIN_REQUESTED', 'SUCCESS', %s, NOW())""",
@@ -1492,19 +1588,117 @@ async def change_secure_pin_endpoint(
     return {"status": "SUCCESS", "message": "Secure PIN updated successfully."}
 
 
+@app.post("/api/auth/pin/setup", tags=["Authentication"])
+async def pin_setup_authenticated(
+    req: PinSetupRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    conn: DatabaseConnection = Depends(get_db)
+):
+    """Authenticated endpoint to set up or rotate Secure PIN after password confirmation."""
+    user_id = current_user["id"]
+    res = await conn.execute("SELECT password_hash FROM users WHERE id = %s", (user_id,))
+    row = await res.fetchone()
+    if not row or not verify_password(req.current_password, row[0]):
+        raise HTTPException(status_code=401, detail="Current password verification failed.")
+
+    is_valid, validation_msg = validate_secure_pin_strength(req.new_secret_pin)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=validation_msg)
+
+    new_hash = hash_secret_pin(req.new_secret_pin)
+    await conn.execute(
+        """UPDATE users
+           SET pin_hash = %s, secure_pin_configured = TRUE, pin_updated_at = NOW(),
+               pin_failed_attempts = 0, pin_locked_until = NULL
+           WHERE id = %s""",
+        (new_hash, user_id)
+    )
+    await conn.execute(
+        """INSERT INTO audit_logs (id, user_id, action_type, status, details, created_at)
+           VALUES (%s, %s, 'SECURE_PIN_CONFIGURED', 'SUCCESS', '{"status":"PIN configured"}', NOW())""",
+        (str(uuid.uuid4()), user_id)
+    )
+    await conn.commit()
+    return {"status": "SUCCESS", "message": "Secure PIN updated successfully."}
+
+
+@app.post("/api/auth/forgot-password", tags=["Authentication"])
+async def forgot_password_endpoint(req: ForgotPasswordRequest):
+    """Send a password reset link via configured SMTP transactional email."""
+    email_clean = req.email.strip().lower()
+    if not email_service_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Password reset email delivery is unavailable because SMTP is not configured on the server."
+        )
+    try:
+        await password_reset_service.generate_reset_token(email_clean)
+    except EmailDeliveryError as exc:
+        raise HTTPException(status_code=503, detail=f"Unable to dispatch password reset email: {exc}")
+
+    return {
+        "status": "SUCCESS",
+        "message": f"If an account exists for {email_clean}, password reset instructions have been sent.",
+        "email": email_clean
+    }
+
+
+@app.post("/api/auth/reset-password", tags=["Authentication"])
+async def reset_password_endpoint(req: ResetPasswordRequest, conn: DatabaseConnection = Depends(get_db)):
+    """Verify password reset token, update password hash, and revoke active sessions."""
+    email_clean = req.email.strip().lower()
+    if len(req.new_password) < 8:
+        raise HTTPException(status_code=400, detail="New password must be at least 8 characters long.")
+
+    success = await password_reset_service.reset_password(email_clean, req.token.strip(), req.new_password)
+    if not success:
+        raise HTTPException(status_code=400, detail="Invalid or expired password reset token.")
+
+    u_res = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
+    u_row = await u_res.fetchone()
+    if u_row:
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
+               VALUES (%s, %s, 'PASSWORD_RESET_SUCCESS', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
+            (str(uuid.uuid4()), u_row[0], {"email": email_clean})
+        )
+        await conn.commit()
+
+    return {
+        "status": "SUCCESS",
+        "message": "Password reset successfully. Existing sessions have been revoked; please sign in again."
+    }
+
+
 @app.post("/api/auth/refresh", tags=["Authentication"])
 async def refresh_access_token(req: RefreshTokenRequest, conn: DatabaseConnection = Depends(get_db)):
-    """Rotate expired access token using valid refresh token"""
+    """Rotate expired access token using valid refresh token and verify active account/session"""
     payload = decode_token(req.refresh_token, expected_type="refresh")
     user_id = payload.get("sub")
     session_id = payload.get("sid")
 
-    res = await conn.execute("SELECT email, name FROM users WHERE id = %s", (user_id,))
+    res = await conn.execute(
+        "SELECT email, name, role, is_active, is_blocked, is_suspended FROM users WHERE id = %s",
+        (user_id,)
+    )
     user = await res.fetchone()
     if not user:
         raise HTTPException(status_code=401, detail="User account not found.")
 
-    new_access = create_access_token(user_id=user_id, email=user[0], session_id=session_id)
+    email_val, _, user_role, is_active, is_blocked, is_suspended = user
+    if not is_active or is_blocked or is_suspended:
+        raise HTTPException(status_code=403, detail="Account is restricted, suspended, or disabled.")
+
+    if session_id and str(session_id).isdigit():
+        s_res = await conn.execute(
+            "SELECT is_active, session_status FROM user_sessions WHERE id = %s",
+            (int(session_id),)
+        )
+        s_row = await s_res.fetchone()
+        if s_row and (not s_row[0] or str(s_row[1] or "").upper() in ("REVOKED", "EXPIRED", "LOCKED")):
+            raise HTTPException(status_code=401, detail="Session has been revoked or locked. Please log in again.")
+
+    new_access = create_access_token(user_id=user_id, email=email_val, role=user_role or "operator", session_id=session_id)
     new_refresh = create_refresh_token(user_id=user_id, session_id=session_id)
 
     return {
@@ -1546,9 +1740,19 @@ async def logout_user(
 ):
     """Revoke active session and log out"""
     session_id = current_user.get("session_id")
-    if session_id:
-        await conn.execute("UPDATE user_sessions SET is_active = FALSE WHERE id = %s", (session_id,))
-        await conn.commit()
+    user_id = current_user.get("id")
+    if session_id and str(session_id).isdigit():
+        await conn.execute(
+            "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE id = %s",
+            (int(session_id),)
+        )
+    if user_id and user_id != "admin-system":
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
+               VALUES (%s, %s, 'USER_LOGOUT', 'SUCCESS', 'LOW', 'NORMAL', %s, NOW())""",
+            (str(uuid.uuid4()), user_id, {"session_id": session_id})
+        )
+    await conn.commit()
     return {"status": "SUCCESS", "message": "Logged out successfully."}
 
 # ============================================================================
@@ -1570,7 +1774,7 @@ async def ingest_continuous_events(
     user_agent = request.headers.get("user-agent", "")
 
     device_info = req.device_info or {"user_agent": user_agent}
-    location_info = req.location_info or {"country": "United States", "city": "San Francisco"}
+    location_info = req.location_info or {}
 
     result = await continuous_orchestrator.process_continuous_telemetry(
         user_id=user_id,
@@ -1824,6 +2028,13 @@ async def get_dashboard_summary(conn: DatabaseConnection = Depends(get_db)):
     a_res = await conn.execute("SELECT COUNT(*) FROM audit_logs")
     total_audits = int((await a_res.fetchone())[0] or 0)
 
+    t_res = await conn.execute("SELECT AVG(trust_score) FROM user_sessions WHERE is_active = TRUE")
+    t_row = await t_res.fetchone()
+    avg_trust = round(float(t_row[0]), 2) if t_row and t_row[0] is not None else None
+
+    th_res = await conn.execute("SELECT COUNT(*) FROM threat_indicators WHERE status = 'ACTIVE'")
+    active_threats = int((await th_res.fetchone())[0] or 0)
+
     # Fetch recent audit logs
     logs_res = await conn.execute(
         """SELECT id, action_type, status, risk_level, trust_level, created_at, user_id 
@@ -1832,12 +2043,12 @@ async def get_dashboard_summary(conn: DatabaseConnection = Depends(get_db)):
     logs = await logs_res.fetchall()
 
     return {
-        "total_users": max(users_count, 2),
-        "active_sessions": max(active_sessions, 1),
+        "total_users": users_count,
+        "active_sessions": active_sessions,
         "total_security_events": total_audits,
         "system_status": "OPERATIONAL",
-        "average_trust_score": 82.5,
-        "active_threats_count": 0,
+        "average_trust_score": avg_trust,
+        "active_threats_count": active_threats,
         "continuous_auth_status": "ACTIVE_MONITORING",
         "recent_events": [
             {
@@ -2600,7 +2811,7 @@ async def get_ai_monitoring_overview(
         ("%xai%", "%ai%")
     )
     lat_row = await lat_res.fetchone()
-    avg_latency = round(float(lat_row[0]), 2) if lat_row and lat_row[0] is not None else 14.8
+    avg_latency = round(float(lat_row[0]), 2) if lat_row and lat_row[0] is not None else 0.0
 
     return {
         "status": "operational",

@@ -62,7 +62,7 @@ export default function ForgotSecurePinPage() {
           </div>
         </div>
 
-        <p className="text-xs text-slate-600">Enterprise Security Standard ? Never Trust, Always Verify</p>
+        <p className="text-xs text-slate-600">Enterprise Security Standard — Never Trust, Always Verify</p>
       </section>
 
       {/* Right Form */}

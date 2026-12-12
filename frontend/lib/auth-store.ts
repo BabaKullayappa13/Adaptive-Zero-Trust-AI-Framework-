@@ -285,6 +285,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const data = await readApiResponse<Record<string, any>>(res)
       if (!res.ok) throw new Error(data.detail || 'Authentication failed')
 
+      if (data.status === 'ACCESS_RESTRICTED_BY_POLICY' || data.evaluation?.policy_decision === 'DENY' || !data.access_token) {
+        throw new Error(data.detail || data.message || 'Access denied by Zero Trust security policy.')
+      }
+
       const token = data.access_token
       const user = data.user
       const sessionId = data.session_id

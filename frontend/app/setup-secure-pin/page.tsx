@@ -116,7 +116,7 @@ function SetupSecurePinContent() {
           </div>
         </div>
 
-        <p className="text-xs text-slate-600">Enterprise Security Standard ? Never Trust, Always Verify</p>
+        <p className="text-xs text-slate-600">Enterprise Security Standard — Never Trust, Always Verify</p>
       </section>
 
       {/* Right Form */}
@@ -195,7 +195,7 @@ function SetupSecurePinContent() {
                   maxLength={8}
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="??????"
+                  placeholder="••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                 />
@@ -210,7 +210,7 @@ function SetupSecurePinContent() {
                   maxLength={8}
                   value={confirmPin}
                   onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="??????"
+                  placeholder="••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                 />

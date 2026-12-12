@@ -205,10 +205,11 @@ export default function SecurityPage() {
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setShowModal(false)}
                 className="text-slate-400 hover:text-slate-200 text-sm"
               >
-                ?
+                ×
               </button>
             </div>
 

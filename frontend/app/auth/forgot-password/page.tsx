@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { FormEvent, useState } from 'react'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
@@ -19,9 +19,11 @@ export default function ForgotPasswordPage() {
       const response = await apiClient.forgotPassword(email)
       setMessage(response.data?.message ?? 'If the account exists, a reset link has been sent.')
     } catch (requestError: any) {
-      setError(requestError?.response?.status === 429
-        ? 'Too many requests. Please wait and try again.'
-        : 'Unable to process the reset request right now. Please try again.')
+      setError(
+        requestError?.response?.status === 429
+          ? 'Too many requests. Please wait and try again.'
+          : getApiErrorMessage(requestError, 'Unable to process the reset request right now. Please try again.')
+      )
     } finally {
       setIsLoading(false)
     }
