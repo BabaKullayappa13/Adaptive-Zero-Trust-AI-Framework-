@@ -25,24 +25,31 @@ if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
 from main import app
-import main as main_module
 from database import db_manager
+from rate_limiter import rate_limiter
 from security import create_access_token, hash_password
 
 DEV_ADMIN_KEY = os.environ.get("ADMIN_ACCESS_KEY") or "dev_admin_test_key_secure"
 
 
-@pytest.fixture(autouse=True)
-def ensure_admin_env():
-    """Ensure ADMIN_ACCESS_KEY environment variable is configured for tests"""
+@pytest_asyncio.fixture(autouse=True)
+async def ensure_admin_env():
+    """Ensure ADMIN_ACCESS_KEY environment variable is configured and rate limits cleared for tests"""
     original_key = os.environ.get("ADMIN_ACCESS_KEY")
     os.environ["ADMIN_ACCESS_KEY"] = DEV_ADMIN_KEY
-    main_module._admin_failed_attempts = 0
-    main_module._admin_lockout_until = 0.0
+    rate_limiter.requests.clear()
+    rate_limiter.lockouts.clear()
+    await db_manager.initialize()
+    await rate_limiter.clear_failed_attempts("admin_login:global")
+    async with db_manager.get_connection() as conn:
+        await conn.execute("DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s", ("admin_login:%",))
+        await conn.commit()
     yield
     if original_key is not None:
         os.environ["ADMIN_ACCESS_KEY"] = original_key
-    main_module._admin_failed_attempts = 0
+    rate_limiter.requests.clear()
+    rate_limiter.lockouts.clear()
+    await rate_limiter.clear_failed_attempts("admin_login:global")
 
 
 def create_test_image_bytes(format="PNG", size=(64, 64), color=(30, 144, 255)) -> bytes:
@@ -60,20 +67,20 @@ async def test_cloud_gateway_verify_access_and_telemetry_persistence():
 
     test_uid = str(uuid.uuid4())
     test_email = f"cloud_gw_{test_uid[:8]}@zerotrust.local"
-    token = create_access_token(user_id=test_uid, email=test_email, role="operator")
-
     async with db_manager.get_connection() as conn:
         await conn.execute(
             """INSERT INTO users (id, email, password_hash, role, is_active, email_verified, created_at)
                VALUES (%s, %s, %s, 'operator', TRUE, TRUE, NOW())""",
             (test_uid, test_email, hash_password("ValidCloudPassword!2026"))
         )
-        await conn.execute(
-            """INSERT INTO user_sessions (user_id, session_token, is_active, trust_score, risk_score, created_at)
-               VALUES (%s, %s, TRUE, 88.0, 12.0, NOW())""",
+        res_s = await conn.execute(
+            """INSERT INTO user_sessions (user_id, session_token, is_active, session_status, trust_score, risk_score, created_at)
+               VALUES (%s, %s, TRUE, 'ACTIVE', 88.0, 12.0, NOW()) RETURNING id""",
             (test_uid, f"cloud_session_{test_uid[:8]}")
         )
+        sid_row = await res_s.fetchone()
         await conn.commit()
+    token = create_access_token(user_id=test_uid, email=test_email, role="operator", session_id=str(sid_row[0]))
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

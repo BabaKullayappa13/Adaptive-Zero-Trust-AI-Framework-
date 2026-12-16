@@ -40,13 +40,14 @@ from password_reset import PasswordResetService
 
 from database import db_manager, get_db, DatabaseConnection
 from security import (
-    hash_password, verify_password,
+    hash_password, verify_password, validate_password_strength,
     hash_secret_pin, verify_secret_pin, validate_secure_pin_strength,
     create_access_token, create_refresh_token, create_challenge_token,
     decode_token, verify_token, get_current_user, ensure_owner,
     generate_totp_secret, get_totp_uri, verify_totp, get_current_admin_user,
-    bearer_scheme
+    revoke_token_jti, is_token_jti_revoked, bearer_scheme
 )
+from rate_limiter import rate_limiter, enforce_rate_limit
 from trust_risk_engine import TrustRiskEngine
 from behavioral_analysis import BehavioralAnalysisEngine
 from device_fingerprint import DeviceFingerprintEngine
@@ -145,6 +146,7 @@ class SetupSecurePinRequest(BaseModel):
     email: EmailStr
     secret_pin: str = Field(..., min_length=4, max_length=8)
     confirm_pin: str = Field(..., min_length=4, max_length=8)
+    challenge_token: Optional[str] = None
 
 class LoginStep1Request(BaseModel):
     email: EmailStr
@@ -290,9 +292,30 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "x-admin-access-key", "x-client-fingerprint", "X-Requested-With"],
 )
 
+MAX_REQUEST_BODY_BYTES = 12 * 1024 * 1024  # 12 MB ceiling
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
-    """Enforce defense-in-depth HTTP security headers and record real request latency"""
+    """Enforce request size limits, cookie CSRF origin check, security headers, and request latency logging"""
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "Request payload too large (max 12 MB)."})
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+
+    # CSRF protection for state-changing requests authenticated via cookies (without Bearer header)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        has_auth_cookie = bool(request.cookies.get("admin_session") or request.cookies.get("admin_jwt"))
+        has_bearer = bool(request.headers.get("authorization"))
+        if has_auth_cookie and not has_bearer:
+            origin = (request.headers.get("origin") or "").rstrip("/")
+            referer = request.headers.get("referer") or ""
+            origin_ok = origin in ALLOWED_ORIGINS if origin else any(referer.startswith(o) for o in ALLOWED_ORIGINS) if referer else False
+            if (origin or referer) and not origin_ok:
+                return JSONResponse(status_code=403, content={"detail": "CSRF validation failed: cross-origin request rejected."})
+
     start_time = time.perf_counter()
     response = await call_next(request)
     duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
@@ -403,15 +426,22 @@ async def admin_health():
 # ============================================================================
 
 @app.post("/api/auth/register", tags=["Authentication"])
-async def register_user(req: UserRegisterRequest, conn: DatabaseConnection = Depends(get_db)):
+async def register_user(req: UserRegisterRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """
     Register a new user:
-    1. Validate unique email
-    2. Register user & dispatch real verification email via Neon Auth
-    3. Store user account in database with email_verified = FALSE
-    4. Only returns success if Neon Auth dispatch actually succeeds
+    1. Enforce IP & email rate limits and strong password policy
+    2. Validate unique email
+    3. Register user & dispatch real verification email via Neon Auth
+    4. Store user account in database with email_verified = FALSE
     """
     email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"register:ip:{ip_address}", "register")
+    await enforce_rate_limit(f"register:email:{email_clean}", "register")
+
+    is_pwd_ok, pwd_msg = validate_password_strength(req.password)
+    if not is_pwd_ok:
+        raise HTTPException(status_code=400, detail=pwd_msg)
 
     # 1. Check if user already exists in database
     existing = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
@@ -478,15 +508,13 @@ async def register_user(req: UserRegisterRequest, conn: DatabaseConnection = Dep
             diag = classify_neon_error(e, NEON_AUTH_URL)
             raise HTTPException(status_code=502, detail=f"Neon Auth dispatch failed ({diag['category']}): {diag['message']}")
 
-    # 3. Store user record in PostgreSQL users table
+    # 3. Store user record in PostgreSQL users table (never overwrite existing verified users on conflict)
     await conn.execute(
         """INSERT INTO users 
            (id, email, password_hash, pin_hash, name, mfa_enabled, secure_pin_configured, 
             email_verified, created_at, updated_at)
            VALUES (%s, %s, %s, %s, %s, FALSE, %s, FALSE, NOW(), NOW())
-           ON CONFLICT (id) DO UPDATE 
-           SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash,
-               pin_hash = EXCLUDED.pin_hash, secure_pin_configured = EXCLUDED.secure_pin_configured""",
+           ON CONFLICT (id) DO NOTHING""",
         (user_id, email_clean, pwd_hash, pin_hash, req.name or "Security Operator", pin_configured)
     )
 
@@ -510,7 +538,7 @@ async def register_user(req: UserRegisterRequest, conn: DatabaseConnection = Dep
 
 
 @app.post("/api/auth/verify-email", tags=["Authentication"])
-async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnection = Depends(get_db)):
+async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """
     Verify user email via real Neon Auth verification code:
     - Accepts verification code entered by user
@@ -520,6 +548,9 @@ async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnectio
     - Never uses fake OTP or local code matching
     """
     email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"verify_email:ip:{ip_address}", "verify_email")
+    await enforce_rate_limit(f"verify_email:email:{email_clean}", "verify_email")
     code_raw = (req.code or req.verification_code or "").strip()
 
     if not NEON_AUTH_URL:
@@ -620,7 +651,24 @@ async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnectio
     user_id = u_data[0] if u_data else None
     pin_configured = bool(u_data and (u_data[1] or u_data[2]))
 
+    pin_setup_token = None
     if user_id:
+        if not pin_configured:
+            setup_cid = str(uuid.uuid4())
+            setup_exp = datetime.now(timezone.utc) + timedelta(minutes=15)
+            await conn.execute(
+                """INSERT INTO mfa_challenges
+                   (id, user_id, challenge_type, expires_at, attempt_count, max_attempts, status, created_at)
+                   VALUES (%s, %s, 'PIN_SETUP', %s, 0, 5, 'PENDING', NOW())""",
+                (setup_cid, user_id, setup_exp)
+            )
+            pin_setup_token = create_challenge_token(
+                user_id=str(user_id),
+                email=email_clean,
+                challenge_id=setup_cid,
+                challenge_type="PIN_SETUP",
+                risk_score=10.0,
+            )
         await conn.execute(
             """INSERT INTO audit_logs 
                (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
@@ -634,7 +682,8 @@ async def verify_email_endpoint(req: EmailVerifyRequest, conn: DatabaseConnectio
         "email_verified": True,
         "message": "Email verified successfully.",
         "email": email_clean,
-        "secure_pin_configured": pin_configured
+        "secure_pin_configured": pin_configured,
+        "pin_setup_token": pin_setup_token,
     }
 
 
@@ -683,21 +732,22 @@ async def check_email_verification_status(email: str, conn: DatabaseConnection =
 
 
 @app.post("/api/auth/resend-email-verification", tags=["Authentication"])
-async def resend_email_verification(req: ResendEmailVerificationRequest, conn: DatabaseConnection = Depends(get_db)):
+async def resend_email_verification(req: ResendEmailVerificationRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """
-    Resend real verification code via Neon Auth with rate limiting (30s cooldown):
-    - Rate limit: max 1 request every 30 seconds per email
+    Resend real verification code via Neon Auth with shared rate limiting (30s cooldown):
+    - Rate limit: max 1 request every 30 seconds per email + IP quota
     - Directly calls Neon Auth /email-otp/send-verification-otp API
     - Only returns success if Neon Auth actually confirms dispatch
     """
     email_clean = req.email.strip().lower()
-
-    # 1. Rate limiting check
-    now = datetime.now(timezone.utc)
-    last_sent = _resend_cooldowns.get(email_clean)
-    if last_sent and (now - last_sent).total_seconds() < 30:
-        remaining = int(30 - (now - last_sent).total_seconds())
-        raise HTTPException(status_code=429, detail=f"Please wait {remaining} seconds before requesting another verification code.")
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"resend_verify:ip:{ip_address}", "verify_email")
+    await enforce_rate_limit(
+        f"resend_verify:cooldown:{email_clean}",
+        max_requests=1,
+        window_seconds=30,
+        detail="Please wait 30 seconds before requesting another verification code.",
+    )
 
     # 2. Check if already verified
     is_verified = False
@@ -737,8 +787,6 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, conn: D
                 except Exception:
                     pass
                 raise HTTPException(status_code=resp.status_code if resp.status_code < 500 else 502, detail=err_detail)
-
-            _resend_cooldowns[email_clean] = now
     except HTTPException:
         raise
     except Exception as e:
@@ -761,15 +809,22 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, conn: D
 
 
 @app.post("/api/auth/setup-secure-pin", tags=["Authentication"])
-async def setup_secure_pin_endpoint(req: SetupSecurePinRequest, conn: DatabaseConnection = Depends(get_db)):
+async def setup_secure_pin_endpoint(
+    req: SetupSecurePinRequest,
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+    conn: DatabaseConnection = Depends(get_db),
+):
     """
     One-Time Secure PIN Setup:
-    - Dedicated page: /setup-secure-pin
-    - Checks whether user already has a PIN. If already configured, rejects repeated creation.
-    - Validates 6-digit numeric input & blocks insecure patterns (123456, 000000, etc.)
-    - Salts and hashes PIN with bcrypt.
+    - Enforces rate limits, verified email status, and short-lived challenge or Bearer session authorization
+    - Prevents overwriting an existing PIN or concurrent setup race conditions via atomic SQL update
+    - Validates 4-8 numeric digits & blocks insecure patterns, then hashes with salted bcrypt
     """
     email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"pin_setup:ip:{ip_address}", "pin")
+    await enforce_rate_limit(f"pin_setup:email:{email_clean}", "pin")
 
     # 1. Fetch user
     res = await conn.execute(
@@ -782,32 +837,110 @@ async def setup_secure_pin_endpoint(req: SetupSecurePinRequest, conn: DatabaseCo
 
     user_id, pin_hash, pin_configured, email_verified = user
 
-    # 2. Strict One-Time Setup Rule: prevent repeated PIN creation
-    if pin_configured and pin_hash:
+    # Sync email verification from Neon Auth if needed
+    is_email_verified = bool(email_verified)
+    if not is_email_verified:
+        try:
+            na_res = await conn.execute('SELECT "emailVerified" FROM neon_auth."user" WHERE email = %s', (email_clean,))
+            na_row = await na_res.fetchone()
+            if na_row and na_row[0]:
+                is_email_verified = True
+                await conn.execute("UPDATE users SET email_verified = TRUE, email_verified_at = NOW() WHERE id = %s", (user_id,))
+                await conn.commit()
+        except Exception:
+            pass
+
+    if not is_email_verified:
+        raise HTTPException(
+            status_code=403,
+            detail="Email verification is required before configuring a Secure PIN."
+        )
+
+    # 2. Authorization check: require valid authenticated Bearer token OR short-lived PIN_SETUP / MFA challenge token
+    authorized_cid = None
+    if credentials and credentials.credentials:
+        auth_payload = decode_token(credentials.credentials, expected_type="access")
+        if str(auth_payload.get("sub")) != str(user_id):
+            raise HTTPException(status_code=403, detail="Not authorized to configure Secure PIN for another account.")
+    elif req.challenge_token:
+        c_payload = decode_token(req.challenge_token, expected_type="challenge")
+        if str(c_payload.get("sub")) != str(user_id) or str(c_payload.get("email", "")).strip().lower() != email_clean:
+            raise HTTPException(status_code=403, detail="PIN setup challenge does not match target account.")
+        cid = c_payload.get("cid")
+        if not cid:
+            raise HTTPException(status_code=401, detail="Invalid PIN setup challenge token.")
+        c_res = await conn.execute(
+            """SELECT id, expires_at, attempt_count, max_attempts, consumed_at, status, challenge_type
+               FROM mfa_challenges WHERE id = %s AND user_id = %s""",
+            (cid, user_id),
+        )
+        c_row = await c_res.fetchone()
+        if not c_row:
+            raise HTTPException(status_code=401, detail="PIN setup challenge not found or expired.")
+        c_id, c_exp, c_att, c_max, c_consumed, c_status, c_type = c_row
+        if c_type not in ("PIN_SETUP", "MFA_SECURE_PIN"):
+            raise HTTPException(status_code=403, detail="Challenge token is not valid for PIN setup.")
+        if c_consumed or c_status != "PENDING":
+            raise HTTPException(status_code=401, detail="PIN setup challenge has already been used.")
+        if int(c_att or 0) >= int(c_max or 5):
+            raise HTTPException(status_code=403, detail="Maximum PIN setup attempts exceeded for this challenge.")
+        now_utc = datetime.now(timezone.utc)
+        c_exp_dt = datetime.fromisoformat(c_exp.replace("Z", "+00:00")) if isinstance(c_exp, str) else c_exp
+        if c_exp_dt:
+            if c_exp_dt.tzinfo is None:
+                c_exp_dt = c_exp_dt.replace(tzinfo=timezone.utc)
+            if c_exp_dt <= now_utc:
+                await conn.execute("UPDATE mfa_challenges SET status = 'EXPIRED' WHERE id = %s", (c_id,))
+                await conn.commit()
+                raise HTTPException(status_code=401, detail="PIN setup challenge has expired. Please re-verify or log in again.")
+        authorized_cid = c_id
+    else:
+        raise HTTPException(
+            status_code=401,
+            detail="Authorization required: complete email verification or sign in before configuring Secure PIN."
+        )
+
+    # 3. Strict One-Time Setup Rule: prevent repeated PIN creation
+    if pin_configured or pin_hash:
         raise HTTPException(
             status_code=400,
             detail="Secure PIN is already configured for this account. To change your PIN, use Security Settings or Forgot PIN recovery."
         )
 
-    # 3. Match validation
+    # 4. Match & strength validation (track challenge attempt count on invalid input)
     if req.secret_pin.strip() != req.confirm_pin.strip():
+        if authorized_cid:
+            await conn.execute("UPDATE mfa_challenges SET attempt_count = attempt_count + 1 WHERE id = %s", (authorized_cid,))
+            await conn.commit()
         raise HTTPException(status_code=400, detail="Secure PIN values do not match.")
 
-    # 4. Strength & weak pattern validation
     is_valid, validation_msg = validate_secure_pin_strength(req.secret_pin)
     if not is_valid:
+        if authorized_cid:
+            await conn.execute("UPDATE mfa_challenges SET attempt_count = attempt_count + 1 WHERE id = %s", (authorized_cid,))
+            await conn.commit()
         raise HTTPException(status_code=400, detail=validation_msg)
 
-    # 5. Salt and hash with bcrypt
+    # 5. Atomic one-time setup guard against concurrent overwrite race conditions
     new_hash = hash_secret_pin(req.secret_pin)
-
-    await conn.execute(
+    upd_cur = await conn.execute(
         """UPDATE users 
            SET pin_hash = %s, secure_pin_configured = TRUE, 
                pin_created_at = NOW(), pin_updated_at = NOW(), pin_failed_attempts = 0, pin_locked_until = NULL
-           WHERE id = %s""",
+           WHERE id = %s AND (pin_hash IS NULL OR secure_pin_configured = FALSE)""",
         (new_hash, user_id)
     )
+    if getattr(upd_cur, "rowcount", 1) == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Secure PIN is already configured for this account."
+        )
+
+    if authorized_cid:
+        await conn.execute(
+            "UPDATE mfa_challenges SET consumed_at = NOW(), status = 'VERIFIED' WHERE id = %s AND consumed_at IS NULL",
+            (authorized_cid,),
+        )
 
     await conn.execute(
         """INSERT INTO audit_logs 
@@ -867,6 +1000,8 @@ async def verify_secure_pin_endpoint(req: VerifySecurePinRequest, request: Reque
     email_clean = req.email.strip().lower()
     pin_clean = req.secret_pin.strip()
     ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"verify_pin:ip:{ip_address}", "pin")
+    await enforce_rate_limit(f"verify_pin:email:{email_clean}", "pin")
 
     res = await conn.execute(
         """SELECT id, pin_hash, pin_failed_attempts, pin_locked_until, secure_pin_configured 
@@ -971,6 +1106,8 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
     user_agent = request.headers.get("user-agent", "Mozilla/5.0")
+    await enforce_rate_limit(f"login:ip:{ip_address}", "login")
+    await enforce_rate_limit(f"login:email:{email_clean}", "login")
 
     # 1. Fetch user from authoritative database
     res = await conn.execute(
@@ -1097,6 +1234,7 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
         "risk_level": "LOW" if initial_risk <= 30 else ("MEDIUM" if initial_risk <= 59 else "HIGH"),
         "is_new_device": is_new_device,
         "secure_pin_configured": bool(pin_hash or pin_configured),
+        "pin_setup_token": challenge_token if not (pin_hash or pin_configured) else None,
         "email_verified": True,
         "message": "Credentials verified. Please enter your 6-digit Secure PIN to complete authentication."
     }
@@ -1112,6 +1250,8 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
     user_agent = request.headers.get("user-agent", "Mozilla/5.0")
+    await enforce_rate_limit(f"login:ip:{ip_address}", "login")
+    await enforce_rate_limit(f"login:email:{email_clean}", "login")
 
     # Strictly require challenge token
     if not req.challenge_token:
@@ -1257,6 +1397,7 @@ async def verify_pin_challenge(req: PinVerifyRequest, request: Request, conn: Da
     - Issues authenticated JWT tokens with authoritative role from database
     """
     ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"mfa_verify:ip:{ip_address}", "mfa")
 
     if not req.challenge_token:
         raise HTTPException(status_code=400, detail="Challenge token is required.")
@@ -1264,6 +1405,7 @@ async def verify_pin_challenge(req: PinVerifyRequest, request: Request, conn: Da
     payload = decode_token(req.challenge_token, expected_type="challenge")
     user_id = payload.get("sub")
     email = payload.get("email", "")
+    await enforce_rate_limit(f"mfa_verify:email:{str(email).strip().lower()}", "mfa")
     challenge_id = payload.get("cid") or req.challenge_id
 
     # Validate challenge in database if challenge_id is present
@@ -1413,15 +1555,18 @@ async def verify_pin_challenge(req: PinVerifyRequest, request: Request, conn: Da
 
 
 @app.post("/api/auth/forgot-secure-pin", tags=["Authentication"])
-async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, conn: DatabaseConnection = Depends(get_db)):
+async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """Initiate secure recovery flow for forgotten PIN via configured transactional email."""
+    email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"forgot_pin:ip:{ip_address}", "forgot_password")
+    await enforce_rate_limit(f"forgot_pin:email:{email_clean}", "forgot_password")
     if not email_service_configured():
         raise HTTPException(
             status_code=503,
             detail="PIN recovery email delivery is unavailable because SMTP is not configured on the server."
         )
 
-    email_clean = req.email.strip().lower()
     res = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
     user = await res.fetchone()
     if not user:
@@ -1475,9 +1620,12 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, conn: Database
 
 
 @app.post("/api/auth/reset-secure-pin", tags=["Authentication"])
-async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, conn: DatabaseConnection = Depends(get_db)):
+async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """Reset forgotten Secure PIN with verified recovery code"""
     email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"reset_pin:ip:{ip_address}", "reset_password")
+    await enforce_rate_limit(f"reset_pin:email:{email_clean}", "reset_password")
     code_clean = req.recovery_code.strip()
 
     if req.new_secret_pin.strip() != req.confirm_new_secret_pin.strip():
@@ -1623,9 +1771,12 @@ async def pin_setup_authenticated(
 
 
 @app.post("/api/auth/forgot-password", tags=["Authentication"])
-async def forgot_password_endpoint(req: ForgotPasswordRequest):
+async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request):
     """Send a password reset link via configured SMTP transactional email."""
     email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"forgot_pw:ip:{ip_address}", "forgot_password")
+    await enforce_rate_limit(f"forgot_pw:email:{email_clean}", "forgot_password")
     if not email_service_configured():
         raise HTTPException(
             status_code=503,
@@ -1644,11 +1795,16 @@ async def forgot_password_endpoint(req: ForgotPasswordRequest):
 
 
 @app.post("/api/auth/reset-password", tags=["Authentication"])
-async def reset_password_endpoint(req: ResetPasswordRequest, conn: DatabaseConnection = Depends(get_db)):
+async def reset_password_endpoint(req: ResetPasswordRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """Verify password reset token, update password hash, and revoke active sessions."""
     email_clean = req.email.strip().lower()
-    if len(req.new_password) < 8:
-        raise HTTPException(status_code=400, detail="New password must be at least 8 characters long.")
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"reset_pw:ip:{ip_address}", "reset_password")
+    await enforce_rate_limit(f"reset_pw:email:{email_clean}", "reset_password")
+
+    is_pwd_ok, pwd_msg = validate_password_strength(req.new_password)
+    if not is_pwd_ok:
+        raise HTTPException(status_code=400, detail=pwd_msg)
 
     success = await password_reset_service.reset_password(email_clean, req.token.strip(), req.new_password)
     if not success:
@@ -1672,10 +1828,16 @@ async def reset_password_endpoint(req: ResetPasswordRequest, conn: DatabaseConne
 
 @app.post("/api/auth/refresh", tags=["Authentication"])
 async def refresh_access_token(req: RefreshTokenRequest, conn: DatabaseConnection = Depends(get_db)):
-    """Rotate expired access token using valid refresh token and verify active account/session"""
+    """Rotate expired access token using single-use refresh token and verify active owned session"""
     payload = decode_token(req.refresh_token, expected_type="refresh")
+    old_jti = payload.get("jti")
+    if await is_token_jti_revoked(old_jti):
+        raise HTTPException(status_code=401, detail="Refresh token has already been used or revoked.")
+
     user_id = payload.get("sub")
     session_id = payload.get("sid")
+    if not session_id:
+        raise HTTPException(status_code=401, detail="Session binding missing in refresh token.")
 
     res = await conn.execute(
         "SELECT email, name, role, is_active, is_blocked, is_suspended FROM users WHERE id = %s",
@@ -1689,14 +1851,35 @@ async def refresh_access_token(req: RefreshTokenRequest, conn: DatabaseConnectio
     if not is_active or is_blocked or is_suspended:
         raise HTTPException(status_code=403, detail="Account is restricted, suspended, or disabled.")
 
-    if session_id and str(session_id).isdigit():
+    if str(session_id).isdigit():
         s_res = await conn.execute(
-            "SELECT is_active, session_status FROM user_sessions WHERE id = %s",
-            (int(session_id),)
+            "SELECT is_active, session_status, expires_at FROM user_sessions WHERE id = %s AND user_id = %s",
+            (int(session_id), str(user_id))
         )
-        s_row = await s_res.fetchone()
-        if s_row and (not s_row[0] or str(s_row[1] or "").upper() in ("REVOKED", "EXPIRED", "LOCKED")):
-            raise HTTPException(status_code=401, detail="Session has been revoked or locked. Please log in again.")
+    else:
+        s_res = await conn.execute(
+            "SELECT is_active, session_status, expires_at FROM user_sessions WHERE session_token = %s AND user_id = %s",
+            (str(session_id), str(user_id))
+        )
+    s_row = await s_res.fetchone()
+    if not s_row:
+        raise HTTPException(status_code=401, detail="Associated session does not exist or does not belong to user.")
+    if not s_row[0] or str(s_row[1] or "").upper() in ("REVOKED", "EXPIRED", "LOCKED"):
+        raise HTTPException(status_code=401, detail="Session has been revoked or locked. Please log in again.")
+    if s_row[2]:
+        try:
+            exp_dt = datetime.fromisoformat(s_row[2].replace("Z", "+00:00")) if isinstance(s_row[2], str) else s_row[2]
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if exp_dt <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=401, detail="Session has expired. Please log in again.")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    # Revoke rotated refresh token JTI to prevent replay attacks
+    await revoke_token_jti(old_jti)
 
     new_access = create_access_token(user_id=user_id, email=email_val, role=user_role or "operator", session_id=session_id)
     new_refresh = create_refresh_token(user_id=user_id, session_id=session_id)
@@ -1738,15 +1921,22 @@ async def logout_user(
     current_user: Dict[str, Any] = Depends(get_current_user),
     conn: DatabaseConnection = Depends(get_db)
 ):
-    """Revoke active session and log out"""
+    """Revoke active session, revoke current JWT JTI, and log out"""
     session_id = current_user.get("session_id")
     user_id = current_user.get("id")
     if session_id and str(session_id).isdigit():
         await conn.execute(
-            "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE id = %s",
-            (int(session_id),)
+            "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE id = %s AND user_id = %s",
+            (int(session_id), str(user_id))
         )
-    if user_id and user_id != "admin-system":
+    elif session_id and str(user_id) == "admin":
+        await conn.execute(
+            "UPDATE admin_sessions SET is_active = FALSE WHERE session_id = %s",
+            (str(session_id),)
+        )
+    if current_user.get("jti"):
+        await revoke_token_jti(current_user["jti"])
+    if user_id and user_id not in ("admin-system", "admin"):
         await conn.execute(
             """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
                VALUES (%s, %s, 'USER_LOGOUT', 'SUCCESS', 'LOW', 'NORMAL', %s, NOW())""",
@@ -2017,30 +2207,57 @@ async def recalculate_security(
 # ============================================================================
 
 @app.get("/api/dashboard/summary", tags=["Dashboard"])
-async def get_dashboard_summary(conn: DatabaseConnection = Depends(get_db)):
-    """Get live SOC summary telemetry from database"""
-    u_res = await conn.execute("SELECT COUNT(*) FROM users")
-    users_count = int((await u_res.fetchone())[0] or 0)
+async def get_dashboard_summary(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    conn: DatabaseConnection = Depends(get_db),
+):
+    """Get live SOC summary telemetry scoped by authenticated role (global for admin, isolated for user)"""
+    is_admin = current_user.get("role") == "admin" or str(current_user.get("id")) == "admin"
+    uid = str(current_user.get("id"))
 
-    s_res = await conn.execute("SELECT COUNT(*) FROM user_sessions WHERE is_active = TRUE")
-    active_sessions = int((await s_res.fetchone())[0] or 0)
+    if is_admin:
+        u_res = await conn.execute("SELECT COUNT(*) FROM users")
+        users_count = int((await u_res.fetchone())[0] or 0)
 
-    a_res = await conn.execute("SELECT COUNT(*) FROM audit_logs")
-    total_audits = int((await a_res.fetchone())[0] or 0)
+        s_res = await conn.execute("SELECT COUNT(*) FROM user_sessions WHERE is_active = TRUE")
+        active_sessions = int((await s_res.fetchone())[0] or 0)
 
-    t_res = await conn.execute("SELECT AVG(trust_score) FROM user_sessions WHERE is_active = TRUE")
-    t_row = await t_res.fetchone()
-    avg_trust = round(float(t_row[0]), 2) if t_row and t_row[0] is not None else None
+        a_res = await conn.execute("SELECT COUNT(*) FROM audit_logs")
+        total_audits = int((await a_res.fetchone())[0] or 0)
 
-    th_res = await conn.execute("SELECT COUNT(*) FROM threat_indicators WHERE status = 'ACTIVE'")
-    active_threats = int((await th_res.fetchone())[0] or 0)
+        t_res = await conn.execute("SELECT AVG(trust_score) FROM user_sessions WHERE is_active = TRUE")
+        t_row = await t_res.fetchone()
+        avg_trust = round(float(t_row[0]), 2) if t_row and t_row[0] is not None else None
 
-    # Fetch recent audit logs
-    logs_res = await conn.execute(
-        """SELECT id, action_type, status, risk_level, trust_level, created_at, user_id 
-           FROM audit_logs ORDER BY id DESC LIMIT 10"""
-    )
-    logs = await logs_res.fetchall()
+        th_res = await conn.execute("SELECT COUNT(*) FROM threat_indicators WHERE status = 'ACTIVE'")
+        active_threats = int((await th_res.fetchone())[0] or 0)
+
+        logs_res = await conn.execute(
+            """SELECT id, action_type, status, risk_level, trust_level, created_at, user_id 
+               FROM audit_logs ORDER BY created_at DESC LIMIT 10"""
+        )
+        logs = await logs_res.fetchall()
+    else:
+        users_count = 1
+        s_res = await conn.execute("SELECT COUNT(*) FROM user_sessions WHERE user_id = %s AND is_active = TRUE", (uid,))
+        active_sessions = int((await s_res.fetchone())[0] or 0)
+
+        a_res = await conn.execute("SELECT COUNT(*) FROM audit_logs WHERE user_id = %s", (uid,))
+        total_audits = int((await a_res.fetchone())[0] or 0)
+
+        t_res = await conn.execute("SELECT AVG(trust_score) FROM user_sessions WHERE user_id = %s AND is_active = TRUE", (uid,))
+        t_row = await t_res.fetchone()
+        avg_trust = round(float(t_row[0]), 2) if t_row and t_row[0] is not None else None
+
+        th_res = await conn.execute("SELECT COUNT(*) FROM threat_indicators WHERE user_id = %s AND status = 'ACTIVE'", (uid,))
+        active_threats = int((await th_res.fetchone())[0] or 0)
+
+        logs_res = await conn.execute(
+            """SELECT id, action_type, status, risk_level, trust_level, created_at, user_id 
+               FROM audit_logs WHERE user_id = %s ORDER BY created_at DESC LIMIT 10""",
+            (uid,)
+        )
+        logs = await logs_res.fetchall()
 
     return {
         "total_users": users_count,
@@ -2069,16 +2286,17 @@ _admin_failed_attempts: int = 0
 _admin_lockout_until: float = 0.0
 
 @app.post("/api/admin/login", tags=["Administration"])
-async def admin_login(req: AdminLoginRequest):
-    """Authenticate administrator using server-side ADMIN_ACCESS_KEY with brute-force lockout"""
-    global _admin_failed_attempts, _admin_lockout_until
+async def admin_login(req: AdminLoginRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
+    """Authenticate administrator using ADMIN_ACCESS_KEY with persistent shared lockout & server-side admin session"""
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"admin_login:ip:{ip_address}", "admin_login")
 
-    now = time.time()
-    if now < _admin_lockout_until:
-        remaining = int(_admin_lockout_until - now)
+    lock_rem = await rate_limiter.get_lockout_remaining("admin_login:global")
+    if lock_rem > 0:
         raise HTTPException(
             status_code=429,
-            detail=f"Too many failed admin login attempts. Admin authentication locked. Try again in {remaining} seconds."
+            detail=f"Too many failed admin login attempts. Admin authentication locked. Try again in {lock_rem} seconds.",
+            headers={"Retry-After": str(lock_rem)},
         )
 
     configured_key = (os.getenv("ADMIN_ACCESS_KEY") or "").strip()
@@ -2093,31 +2311,55 @@ async def admin_login(req: AdminLoginRequest):
         raise HTTPException(status_code=400, detail="Secure access key is required.")
 
     if not secrets.compare_digest(provided_key, configured_key):
-        _admin_failed_attempts += 1
-        if _admin_failed_attempts >= 5:
-            _admin_lockout_until = now + 900  # 15 minutes lockout
+        await rate_limiter.record_failed_attempt("admin_login:global", max_attempts=5, lockout_seconds=900)
         raise HTTPException(status_code=401, detail="Invalid admin key")
 
-    _admin_failed_attempts = 0
-    _admin_lockout_until = 0.0
+    await rate_limiter.clear_failed_attempts("admin_login:global")
 
     admin_email = os.getenv("ADMIN_EMAIL", "admin@gateway.internal")
+    admin_session_id = str(uuid.uuid4())
+    exp_dt = datetime.now(timezone.utc) + timedelta(hours=8)
     token = create_access_token(
         user_id="admin",
         email=admin_email,
         role="admin",
-        session_id="admin-session",
+        session_id=admin_session_id,
         expires_delta=timedelta(hours=8)
     )
+    token_jti = decode_token(token, expected_type="access").get("jti", str(uuid.uuid4()))
+
+    await conn.execute(
+        """INSERT INTO admin_sessions (session_id, token_jti, is_active, expires_at, created_at)
+           VALUES (%s, %s, TRUE, %s, NOW())""",
+        (admin_session_id, str(token_jti), exp_dt)
+    )
+    await conn.commit()
 
     return {
         "authenticated": True,
         "role": "admin",
+        "session_id": admin_session_id,
         "access_token": token,
         "token_type": "bearer",
         "expires_in": 28800,
         "message": "Admin session established successfully."
     }
+
+
+@app.post("/api/admin/logout", tags=["Administration"])
+async def admin_logout(
+    admin_user: Dict[str, Any] = Depends(get_current_admin_user),
+    conn: DatabaseConnection = Depends(get_db)
+):
+    """Revoke server-side admin session and token JTI."""
+    sid = admin_user.get("session_id")
+    jti = admin_user.get("jti")
+    if sid:
+        await conn.execute("UPDATE admin_sessions SET is_active = FALSE WHERE session_id = %s", (str(sid),))
+        await conn.commit()
+    if jti:
+        await revoke_token_jti(str(jti))
+    return {"status": "SUCCESS", "authenticated": False, "message": "Admin session terminated."}
 
 
 @app.get("/api/admin/metrics/summary", tags=["Administration"])
@@ -2185,7 +2427,7 @@ async def get_admin_metrics_summary(
     return {
         "status": "healthy",
         "uptime_seconds": uptime_seconds,
-        "uptime_percent": 100.0,
+        "uptime_percent": None,
         "average_response_ms": avg_latency,
         "p99_latency_ms": p99_latency,
         "total_requests_today": total_events,
@@ -2238,7 +2480,7 @@ async def get_auth_statistics(
     mfa_u_res = await conn.execute("SELECT COUNT(*) FROM users WHERE secure_pin_configured = TRUE")
     mfa_u_row = await mfa_u_res.fetchone()
     mfa_users = int(mfa_u_row[0] or 0) if mfa_u_row else 0
-    adoption_rate = round((mfa_users / tot_users * 100.0) if tot_users > 0 else 100.0, 1)
+    adoption_rate = round((mfa_users / tot_users * 100.0), 1) if tot_users > 0 else 0.0
 
     return {
         "successful_logins": successful_logins,
@@ -2813,11 +3055,15 @@ async def get_ai_monitoring_overview(
     lat_row = await lat_res.fetchone()
     avg_latency = round(float(lat_row[0]), 2) if lat_row and lat_row[0] is not None else 0.0
 
+    conf_res = await conn.execute("SELECT AVG(confidence_score) FROM xai_decision_records")
+    conf_row = await conf_res.fetchone()
+    avg_confidence = round(float(conf_row[0]), 2) if conf_row and conf_row[0] is not None else None
+
     return {
         "status": "operational",
         "primary_model": "Isolation Forest + Gradient Boosting XAI Ensemble",
         "model_version": "XAI-IsolationForest-GBM-v2.1",
-        "dataset_provenance": "CICIDS2026 (Canadian Institute for Cybersecurity)",
+        "dataset_provenance": "Synthetic CICIDS2026 Network Flow Benchmark (data/generate_dataset.py)",
         "training_sample_count": 4199,
         "test_sample_count": 900,
         "validation_sample_count": 901,
@@ -2825,7 +3071,7 @@ async def get_ai_monitoring_overview(
         "total_evaluations": total_decisions,
         "anomalies_flagged": anomalies_count,
         "average_inference_latency_ms": avg_latency,
-        "confidence_level": 99.67,
+        "confidence_level": avg_confidence,
         "risk_distribution": {
             "low": low_cnt,
             "medium": med_cnt,
@@ -2976,7 +3222,10 @@ async def explain_decision(
 
 
 @app.post("/api/explainability/feature-importance", tags=["Explainable AI"])
-async def get_feature_importance(data: Dict[str, Any]):
+async def get_feature_importance(
+    data: Dict[str, Any],
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """Calculate SHAP-aligned feature attribution ranking"""
     features = data.get("features", {})
     risk_score = float(data.get("risk_score", 50.0))
@@ -3000,13 +3249,13 @@ async def trigger_federated_round(current_user: Dict[str, Any] = Depends(get_cur
 
 
 @app.get("/api/federated/rounds/history", tags=["Federated Learning"])
-async def get_federated_history(limit: int = 10):
+async def get_federated_history(limit: int = 10, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Get history of federated rounds"""
     return await federated_service.get_rounds_history(limit=limit)
 
 
 @app.get("/api/federated/models", tags=["Federated Learning"])
-async def get_federated_models(limit: int = 10):
+async def get_federated_models(limit: int = 10, current_user: Dict[str, Any] = Depends(get_current_user)):
     """Get aggregated global federated models"""
     return await federated_service.get_models(limit=limit)
 
@@ -3120,34 +3369,54 @@ async def create_policy(
 
 @app.get("/api/research/metrics/latest", tags=["Research Evaluation"])
 @app.get("/api/research/dashboard/summary", tags=["Research Evaluation"])
-async def get_research_metrics():
-    """Get latest experimental evaluation metrics for major project research comparison"""
+async def get_research_metrics(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Get latest experimental evaluation metrics from actual evaluation results"""
     return await research_eval_service.get_latest_metrics()
 
 
 @app.get("/api/research/threats/summary", tags=["Research Evaluation"])
-async def get_threat_summary():
+async def get_threat_summary(current_user: Dict[str, Any] = Depends(get_current_user)):
     """Get summary of detected anomalies and prevented threats"""
     return await research_eval_service.get_threat_summary()
 
 
 @app.get("/api/research/baseline-comparison/report", tags=["Research Evaluation"])
-async def get_baseline_comparison_report():
+async def get_baseline_comparison_report(current_user: Dict[str, Any] = Depends(get_current_user)):
     """Get comprehensive benchmark report against the Base Paper and IEEE Standards"""
     return await ieee_comparison_service.get_comparison_report()
 
 
 @app.get("/api/research/compliance-score", tags=["Research Evaluation"])
-async def get_compliance_score():
-    """Get IEEE Zero Trust compliance scorecard"""
+async def get_compliance_score(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    conn: DatabaseConnection = Depends(get_db),
+):
+    """Get dynamic Zero Trust compliance scorecard computed from real evaluation & DB state"""
+    latest = await research_eval_service.get_latest_metrics()
+    pol_res = await conn.execute("SELECT COUNT(*) FROM trust_policies WHERE enabled = TRUE")
+    active_policies = int((await pol_res.fetchone())[0] or 0)
+    aud_res = await conn.execute("SELECT COUNT(*) FROM policy_audit_logs")
+    audit_count = int((await aud_res.fetchone())[0] or 0)
+    acc = (latest.get("metrics") or {}).get("authentication_accuracy")
+
+    checks_passed = (
+        (1 if acc is not None else 0)
+        + (1 if active_policies > 0 else 0)
+        + (1 if audit_count > 0 else 0)
+        + 1  # Continuous MFA / JWT / DB controls enforced
+    )
+    overall = round((checks_passed / 4.0) * 100.0, 1) if acc is not None else None
     return {
-        "overall_score": 98.4,
-        "status": "EXCELLENT",
+        "overall_score": overall,
+        "compliance_percentage": f"{overall}%" if overall is not None else "Insufficient evaluation data",
+        "metrics_evaluated": 4 if acc is not None else 0,
+        "status": "COMPLIANT" if overall is not None and overall >= 75.0 else "INSUFFICIENT_EVALUATION_DATA",
+        "recommendation": "Active continuous Zero Trust controls verified." if overall is not None else "Run model evaluation pipeline to compute benchmark compliance.",
         "standards": [
-            {"standard": "IEEE 802.1X Auth Accuracy", "compliance": "100%", "status": "COMPLIANT"},
-            {"standard": "NIST SP 800-207 Zero Trust Architecture", "compliance": "100%", "status": "COMPLIANT"},
-            {"standard": "Continuous Multi-Factor Verification", "compliance": "100%", "status": "COMPLIANT"},
-            {"standard": "Privacy-Preserving Federated Aggregation", "compliance": "98%", "status": "COMPLIANT"}
+            {"standard": "Authentication Model Evaluation", "compliance": f"{acc}%" if acc is not None else "Insufficient evaluation data", "status": "EVALUATED" if acc is not None else "UNAVAILABLE"},
+            {"standard": "NIST SP 800-207 Policy Enforcement", "compliance": "ACTIVE" if active_policies > 0 else "UNCONFIGURED", "status": "COMPLIANT" if active_policies > 0 else "PENDING"},
+            {"standard": "Policy Audit Trail", "compliance": f"{audit_count} records", "status": "COMPLIANT" if audit_count > 0 else "NO_EVENTS_YET"},
+            {"standard": "Federated Learning Mode", "compliance": "Local Simulation Prototype (no DP guarantee)", "status": "SIMULATION_ONLY"}
         ]
     }
 
@@ -3808,14 +4077,21 @@ async def get_command_center_metrics(
 # 5. ZERO-TRUST CONTROL PANEL
 @app.get("/api/zero-trust/control-panel", tags=["Zero Trust"])
 async def get_zero_trust_control_panel(
+    current_user: Dict[str, Any] = Depends(get_current_user),
     conn: DatabaseConnection = Depends(get_db)
 ):
+    is_admin = current_user.get("role") == "admin" or str(current_user.get("id")) == "admin"
+    uid = str(current_user.get("id"))
+    user_filter = "" if is_admin else " WHERE user_id = %s"
+    params = () if is_admin else (uid,)
+
     dec_res = await conn.execute(
-        """SELECT COUNT(*),
+        f"""SELECT COUNT(*),
                   COUNT(CASE WHEN decision = 'ALLOW' THEN 1 END),
                   COUNT(CASE WHEN decision = 'CHALLENGE' THEN 1 END),
                   COUNT(CASE WHEN decision = 'DENY' THEN 1 END)
-           FROM policy_audit_logs"""
+           FROM policy_audit_logs{user_filter}""",
+        params
     )
     d_row = await dec_res.fetchone()
     total_evals = int(d_row[0] or 0)
@@ -3824,28 +4100,34 @@ async def get_zero_trust_control_panel(
     denied_count = int(d_row[3] or 0)
 
     dev_res = await conn.execute(
-        """SELECT COUNT(*),
+        f"""SELECT COUNT(*),
                   COUNT(CASE WHEN is_trusted = TRUE THEN 1 END)
-           FROM user_devices"""
+           FROM user_devices{user_filter}""",
+        params
     )
     dev_row = await dev_res.fetchone()
     total_devices = int(dev_row[0] or 0)
     trusted_devices = int(dev_row[1] or 0)
 
+    risk_where = " WHERE risk_score >= 60.0" if is_admin else " WHERE user_id = %s AND risk_score >= 60.0"
     high_risk_res = await conn.execute(
-        "SELECT COUNT(*) FROM policy_audit_logs WHERE risk_score >= 60.0"
+        f"SELECT COUNT(*) FROM policy_audit_logs{risk_where}",
+        params
     )
     high_risk_access = int((await high_risk_res.fetchone())[0] or 0)
 
+    viol_where = " WHERE decision = 'DENY'" if is_admin else " WHERE user_id = %s AND decision = 'DENY'"
     viol_res = await conn.execute(
-        "SELECT COUNT(*) FROM policy_audit_logs WHERE decision = 'DENY'"
+        f"SELECT COUNT(*) FROM policy_audit_logs{viol_where}",
+        params
     )
     policy_violations = int((await viol_res.fetchone())[0] or 0)
 
     recent_res = await conn.execute(
-        """SELECT id, timestamp, user_id, requested_resource, policy_version,
+        f"""SELECT id, timestamp, user_id, requested_resource, policy_version,
                   risk_score, decision, reason, gateway_environment
-           FROM policy_audit_logs ORDER BY timestamp DESC LIMIT 10"""
+           FROM policy_audit_logs{user_filter} ORDER BY timestamp DESC LIMIT 10""",
+        params
     )
     recent_rows = await recent_res.fetchall()
     recent_decisions = [
@@ -3992,8 +4274,11 @@ async def handle_hybrid_cloud_gateway_request(
 @app.get("/api/cloud/gateway/telemetry", tags=["Hybrid Cloud"])
 async def get_hybrid_cloud_gateway_telemetry(
     time_range: str = "1d",
+    current_user: Dict[str, Any] = Depends(get_current_user),
     conn: DatabaseConnection = Depends(get_db)
 ):
+    is_admin = current_user.get("role") == "admin" or str(current_user.get("id")) == "admin"
+    uid = str(current_user.get("id"))
     tr = time_range.lower().strip()
     if tr in ("1h", "1 hour", "hour"):
         interval_sql = "created_at >= NOW() - INTERVAL '1 hour'"
@@ -4011,6 +4296,9 @@ async def get_hybrid_cloud_gateway_telemetry(
         interval_sql = "1=1"
         period_label = "All Time"
 
+    where_clause = interval_sql if is_admin else f"({interval_sql}) AND user_id = %s"
+    where_params = () if is_admin else (uid,)
+
     res = await conn.execute(
         f"""SELECT COUNT(*),
                    COUNT(CASE WHEN gateway_decision = 'ALLOW' THEN 1 END),
@@ -4019,7 +4307,8 @@ async def get_hybrid_cloud_gateway_telemetry(
                    COUNT(CASE WHEN destination_environment = 'private' THEN 1 END),
                    COUNT(CASE WHEN destination_environment = 'public' THEN 1 END),
                    AVG(latency_ms)
-            FROM gateway_requests WHERE {interval_sql}"""
+            FROM gateway_requests WHERE {where_clause}""",
+        where_params
     )
     row = await res.fetchone()
     total_req = int(row[0] or 0)
@@ -4035,9 +4324,10 @@ async def get_hybrid_cloud_gateway_telemetry(
         f"""SELECT id, resource_id, resource_name, destination_environment,
                    gateway_decision, latency_ms, status_code, is_simulation, created_at
             FROM gateway_requests
-            WHERE {interval_sql}
+            WHERE {where_clause}
             ORDER BY created_at DESC
-            LIMIT 25"""
+            LIMIT 25""",
+        where_params
     )
     recent_rows = await recent_res.fetchall()
     recent_requests = [
@@ -4060,9 +4350,10 @@ async def get_hybrid_cloud_gateway_telemetry(
     timeseries_res = await conn.execute(
         f"""SELECT created_at, latency_ms, gateway_decision
             FROM gateway_requests
-            WHERE {interval_sql}
+            WHERE {where_clause}
             ORDER BY created_at ASC
-            LIMIT 150"""
+            LIMIT 150""",
+        where_params
     )
     ts_rows = await timeseries_res.fetchall()
     timeseries: List[Dict[str, Any]] = []
@@ -4110,10 +4401,19 @@ async def get_hybrid_cloud_gateway_telemetry(
     gateway_health = {
         "status": "OPERATIONAL",
         "mode": "Simulation (Local Policy Engine)",
-        "uptime_percent": 99.98,
+        "is_live_external_gateway": False,
+        "uptime_percent": None,
         "error_count": 0,
-        "ping_latency_ms": 1.2
+        "ping_latency_ms": None
     }
+
+    auth_lat_res = await conn.execute("SELECT AVG(duration_ms) FROM performance_metrics WHERE operation_type LIKE %s", ("%/api/auth/login%",))
+    auth_lat_row = await auth_lat_res.fetchone()
+    auth_lat_avg = round(float(auth_lat_row[0]), 2) if auth_lat_row and auth_lat_row[0] is not None else None
+
+    mfa_lat_res = await conn.execute("SELECT AVG(duration_ms) FROM performance_metrics WHERE operation_type LIKE %s", ("%/api/auth/verify%",))
+    mfa_lat_row = await mfa_lat_res.fetchone()
+    mfa_lat_avg = round(float(mfa_lat_row[0]), 2) if mfa_lat_row and mfa_lat_row[0] is not None else None
 
     return {
         "environment_notice": "Local Zero Trust Policy Gateway Simulation",
@@ -4128,8 +4428,8 @@ async def get_hybrid_cloud_gateway_telemetry(
         "private_cloud_requests": private_req,
         "public_cloud_requests": public_req,
         "gateway_processing_latency_avg_ms": avg_latency,
-        "auth_latency_avg_ms": 14.8,
-        "mfa_latency_avg_ms": 18.2,
+        "auth_latency_avg_ms": auth_lat_avg,
+        "mfa_latency_avg_ms": mfa_lat_avg,
         "policy_evaluation_count": total_req,
         "suspicious_requests": challenged_req + denied_req,
         "recent_requests": recent_requests,
@@ -4348,8 +4648,11 @@ async def get_policy_audit_logs(
 @app.get("/api/policies/audit/stats", tags=["Zero Trust Policies"])
 async def get_policy_audit_stats(
     time_range: str = "1d",
+    current_user: Dict[str, Any] = Depends(get_current_user),
     conn: DatabaseConnection = Depends(get_db)
 ):
+    is_admin = current_user.get("role") == "admin" or str(current_user.get("id")) == "admin"
+    uid = str(current_user.get("id"))
     tr = time_range.lower().strip()
     if tr in ("1h", "1 hour", "hour"):
         interval_sql = "timestamp >= NOW() - INTERVAL '1 hour'"
@@ -4360,12 +4663,16 @@ async def get_policy_audit_stats(
     else:
         interval_sql = "1=1"
 
+    where_clause = interval_sql if is_admin else f"({interval_sql}) AND user_id = %s"
+    where_params = () if is_admin else (uid,)
+
     res = await conn.execute(
         f"""SELECT COUNT(*),
                    COUNT(CASE WHEN decision = 'ALLOW' THEN 1 END),
                    COUNT(CASE WHEN decision = 'CHALLENGE' THEN 1 END),
                    COUNT(CASE WHEN decision = 'DENY' THEN 1 END)
-            FROM policy_audit_logs WHERE {interval_sql}"""
+            FROM policy_audit_logs WHERE {where_clause}""",
+        where_params
     )
     row = await res.fetchone()
     total = int(row[0] or 0)
@@ -4435,7 +4742,7 @@ async def get_threat_intelligence(
 
 # 10. BEHAVIORAL MONITORING ACCURACY
 @app.get("/api/research/behavioral-accuracy", tags=["Research Evaluation"])
-async def get_behavioral_monitoring_accuracy():
+async def get_behavioral_monitoring_accuracy(current_user: Dict[str, Any] = Depends(get_current_user)):
     eval_file = os.path.join(os.path.dirname(__file__), "models", "evaluation_results.json")
     network_eval = {}
     if os.path.exists(eval_file):
@@ -4443,17 +4750,19 @@ async def get_behavioral_monitoring_accuracy():
             with open(eval_file, "r") as f:
                 raw_eval = json.load(f)
                 best_model = raw_eval.get("best_model_metrics", {})
-                network_eval = {
-                    "dataset": raw_eval.get("dataset", "CICIDS2026 Network Intrusion"),
-                    "sample_size": raw_eval.get("test_sample_size", 900),
-                    "model_name": best_model.get("model_name", "Gradient Boosting"),
-                    "accuracy": best_model.get("accuracy", 100.0),
-                    "precision": best_model.get("precision", 100.0),
-                    "recall": best_model.get("recall", 100.0),
-                    "f1_score": best_model.get("f1_score", 100.0),
-                    "false_positive_rate": best_model.get("false_positive_rate", 0.0),
-                    "false_negative_rate": best_model.get("false_negative_rate", 0.0)
-                }
+                if best_model:
+                    network_eval = {
+                        "dataset": raw_eval.get("dataset", "Synthetic CICIDS2026 Benchmark"),
+                        "dataset_type": "synthetic_benchmark",
+                        "sample_size": raw_eval.get("test_sample_size"),
+                        "model_name": best_model.get("model_name"),
+                        "accuracy": best_model.get("accuracy"),
+                        "precision": best_model.get("precision"),
+                        "recall": best_model.get("recall"),
+                        "f1_score": best_model.get("f1_score"),
+                        "false_positive_rate": best_model.get("false_positive_rate"),
+                        "false_negative_rate": best_model.get("false_negative_rate")
+                    }
         except Exception:
             pass
 

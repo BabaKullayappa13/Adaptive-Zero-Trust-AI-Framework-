@@ -78,7 +78,7 @@ export default function ResearchReportPage() {
               <div className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 p-4 text-center">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">Average Performance Gain</span>
                 <p className="mt-1 font-mono text-3xl font-bold text-emerald-200">
-                  +{comparison?.average_improvement_percent ?? 58.4}%
+                  {comparison?.average_improvement_percent != null ? `+${comparison.average_improvement_percent}%` : 'Unavailable'}
                 </p>
                 <span className="text-[10px] text-emerald-400">Over Base Paper Baselines</span>
               </div>
@@ -87,19 +87,19 @@ export default function ResearchReportPage() {
             <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
               <div className="rounded-xl border border-white/10 bg-white/[.02] p-3">
                 <span className="text-slate-400">Authentication Accuracy</span>
-                <p className="mt-1 font-mono text-lg font-bold text-emerald-300">{metrics?.metrics?.authentication_accuracy ?? 98.7}%</p>
+                <p className="mt-1 font-mono text-lg font-bold text-emerald-300">{metrics?.metrics?.authentication_accuracy != null ? `${metrics.metrics.authentication_accuracy}%` : 'Insufficient data'}</p>
               </div>
               <div className="rounded-xl border border-white/10 bg-white/[.02] p-3">
                 <span className="text-slate-400">Threat Detection Rate</span>
-                <p className="mt-1 font-mono text-lg font-bold text-cyan-300">{metrics?.metrics?.unauthorized_detection_rate ?? 97.3}%</p>
+                <p className="mt-1 font-mono text-lg font-bold text-cyan-300">{metrics?.metrics?.unauthorized_detection_rate != null ? `${metrics.metrics.unauthorized_detection_rate}%` : 'Insufficient data'}</p>
               </div>
               <div className="rounded-xl border border-white/10 bg-white/[.02] p-3">
                 <span className="text-slate-400">False Positive Rate (FPR)</span>
-                <p className="mt-1 font-mono text-lg font-bold text-emerald-300">{metrics?.metrics?.false_positive_rate ?? 1.9}%</p>
+                <p className="mt-1 font-mono text-lg font-bold text-emerald-300">{metrics?.metrics?.false_positive_rate != null ? `${metrics.metrics.false_positive_rate}%` : 'Insufficient data'}</p>
               </div>
               <div className="rounded-xl border border-white/10 bg-white/[.02] p-3">
                 <span className="text-slate-400">Average Decision Latency</span>
-                <p className="mt-1 font-mono text-lg font-bold text-violet-300">{metrics?.metrics?.average_decision_latency_ms ?? 32.4} ms</p>
+                <p className="mt-1 font-mono text-lg font-bold text-violet-300">{metrics?.metrics?.average_decision_latency_ms != null ? `${metrics.metrics.average_decision_latency_ms} ms` : 'Unavailable'}</p>
               </div>
             </div>
           </section>

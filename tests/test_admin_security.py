@@ -29,9 +29,9 @@ env_path = Path(backend_dir) / ".env"
 if env_path.exists():
     load_dotenv(dotenv_path=env_path)
 
-from main import app, _admin_failed_attempts, _admin_lockout_until
-import main as main_module
+from main import app
 from database import db_manager
+from rate_limiter import rate_limiter
 from security import (
     create_access_token,
     decode_token,
@@ -41,19 +41,27 @@ from security import (
 DEV_ADMIN_KEY = os.environ.get("ADMIN_ACCESS_KEY") or "dev_admin_test_key_secure"
 
 
-@pytest.fixture(autouse=True)
-def ensure_admin_env():
-    """Ensure ADMIN_ACCESS_KEY environment variable is configured for tests"""
+@pytest_asyncio.fixture(autouse=True)
+async def ensure_admin_env():
+    """Ensure ADMIN_ACCESS_KEY environment variable is configured and clear rate limits for tests"""
     original_key = os.environ.get("ADMIN_ACCESS_KEY")
     os.environ["ADMIN_ACCESS_KEY"] = DEV_ADMIN_KEY
-    # Reset any lockout
-    main_module._admin_failed_attempts = 0
-    main_module._admin_lockout_until = 0.0
+    rate_limiter.requests.clear()
+    rate_limiter.lockouts.clear()
+    await db_manager.initialize()
+    await rate_limiter.clear_failed_attempts("admin_login:global")
+    async with db_manager.get_connection() as conn:
+        await conn.execute("DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s", ("admin_login:%",))
+        await conn.commit()
     yield
     if original_key is not None:
         os.environ["ADMIN_ACCESS_KEY"] = original_key
-    main_module._admin_failed_attempts = 0
-    main_module._admin_lockout_until = 0.0
+    rate_limiter.requests.clear()
+    rate_limiter.lockouts.clear()
+    await rate_limiter.clear_failed_attempts("admin_login:global")
+    async with db_manager.get_connection() as conn:
+        await conn.execute("DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s", ("admin_login:%",))
+        await conn.commit()
 
 
 @pytest.mark.asyncio

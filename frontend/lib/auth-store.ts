@@ -174,6 +174,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (!res.ok || data.success === false) {
         throw new Error(data.message || data.detail || 'Email verification failed')
       }
+      if (typeof window !== 'undefined' && data.pin_setup_token) {
+        sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
+      }
       set({ isLoading: false })
       return data
     } catch (err: any) {
@@ -210,18 +213,28 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   setupSecurePin: async (email: string, secretPin: string, confirmPin: string) => {
     set({ isLoading: true, error: null })
     try {
+      const challengeToken = typeof window !== 'undefined' ? sessionStorage.getItem('azt_pin_setup_token') : null
+      const accessToken = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (accessToken) {
+        headers['Authorization'] = `Bearer ${accessToken}`
+      }
       const res = await fetch('/api/auth/setup-secure-pin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           email: email.trim(),
           secret_pin: secretPin.trim(),
-          confirm_pin: confirmPin.trim()
+          confirm_pin: confirmPin.trim(),
+          challenge_token: challengeToken || undefined
         })
       })
       const data = await readApiResponse<Record<string, any>>(res)
       if (!res.ok) {
         throw new Error(data.detail || 'Secure PIN setup failed')
+      }
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('azt_pin_setup_token')
       }
       set({ isLoading: false })
       return data
@@ -354,8 +367,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       if (data.status === 'MFA_REQUIRED') {
         const cToken = data.challenge_token || null
-        if (typeof window !== 'undefined' && cToken) {
-          sessionStorage.setItem('azt_challenge_token', cToken)
+        if (typeof window !== 'undefined') {
+          if (cToken) sessionStorage.setItem('azt_challenge_token', cToken)
+          if (data.pin_setup_token) sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
         }
         set({ isLoading: false, challengeToken: cToken })
         return data as LoginResult

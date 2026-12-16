@@ -11,9 +11,11 @@ Report dataset status honestly as 'Evaluation dataset unavailable'.
 
 import io
 import math
+import re
 import time
 import uuid
 import json
+from pathlib import Path
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
 from PIL import Image
@@ -71,9 +73,11 @@ class ImageClassifierService:
             mean_intensity = 0.0
 
         latency_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        base_name = Path(filename or "uploaded_image.png").name
+        safe_filename = re.sub(r"[^A-Za-z0-9._-]", "_", base_name).strip("._")[:128] or "uploaded_image.png"
 
         return {
-            "filename": filename,
+            "filename": safe_filename,
             "file_size_bytes": len(file_bytes),
             "image_format": img_format,
             "format": img_format,

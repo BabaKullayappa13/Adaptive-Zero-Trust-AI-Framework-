@@ -33,8 +33,8 @@ export default function AdminLoginPage() {
       if (!response.ok) {
         throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'Invalid admin key')
       }
-      if (typeof window !== 'undefined' && payload?.access_token) {
-        localStorage.setItem('admin_token', payload.access_token)
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('admin_token')
       }
       router.replace('/admin')
     } catch (loginError) {

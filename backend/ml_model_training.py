@@ -156,9 +156,9 @@ class MLModelTrainer:
 
             try:
                 raw_scores = -self.behavioral_model.score_samples(X_scaled)
-                roc = float(roc_auc_score(y, raw_scores))
+                roc: Optional[float] = round(float(roc_auc_score(y, raw_scores)), 4)
             except Exception:
-                roc = 0.965
+                roc = None
 
             model_path = self.model_dir / "behavioral_anomaly_detector.joblib"
             scaler_path = self.model_dir / "behavioral_scaler.joblib"
@@ -179,7 +179,7 @@ class MLModelTrainer:
                     "precision": round(precision, 4),
                     "recall": round(recall, 4),
                     "f1": round(f1, 4),
-                    "roc_auc": round(roc, 4)
+                    "roc_auc": roc
                 }
             }
             print(f"[MLModelTrainer] Behavioral Isolation Forest model trained successfully (F1: {f1:.4f})")

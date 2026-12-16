@@ -16,26 +16,63 @@ function getSessionSecret(): string | null {
   return null
 }
 
+function getBackendUrl(): string | null {
+  const raw =
+    process.env.BACKEND_API_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : '')
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (!['http:', 'https:'].includes(parsed.protocol)) return null
+    return raw.replace(/\/$/, '')
+  } catch {
+    return null
+  }
+}
+
+function isSameOriginRequest(request: Request): boolean {
+  const origin = request.headers.get('origin')
+  const host = request.headers.get('host')
+  if (!origin || !host) return true
+  try {
+    return new URL(origin).host === host
+  } catch {
+    return false
+  }
+}
+
 function signature(value: string) {
   const secret = getSessionSecret()
   return secret ? createHmac('sha256', secret).update(value).digest('hex') : null
 }
 
 export async function POST(request: Request) {
+  if (!isSameOriginRequest(request)) {
+    return NextResponse.json({ detail: 'Cross-origin admin login rejected.' }, { status: 403 })
+  }
+
   const body = await request.json().catch(() => null)
   const providedKey = typeof body?.key === 'string' ? body.key.trim() : ''
   if (!providedKey) {
     return NextResponse.json({ detail: 'Secure access key is required' }, { status: 400 })
   }
 
-  const backendUrl = process.env.BACKEND_API_URL || 'http://localhost:8000'
+  const backendUrl = getBackendUrl()
+  if (!backendUrl) {
+    return NextResponse.json(
+      { detail: 'Backend API URL is not configured on the server.' },
+      { status: 503 }
+    )
+  }
+
   let authenticated = false
   let adminToken: string | null = null
   let backendErrorDetail = ''
 
   // 1. Authoritative Backend Authentication via FastAPI
   try {
-    const backendResp = await fetch(`${backendUrl.replace(/\/$/, '')}/api/admin/login`, {
+    const backendResp = await fetch(`${backendUrl}/api/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ key: providedKey }),
@@ -44,23 +81,25 @@ export async function POST(request: Request) {
 
     if (backendResp.ok) {
       const data = await backendResp.json().catch(() => null)
-      if (data?.authenticated) {
+      if (data?.authenticated && data?.access_token) {
         authenticated = true
-        adminToken = data.access_token || null
+        adminToken = data.access_token
       }
     } else {
       const errData = await backendResp.json().catch(() => null)
       backendErrorDetail = errData?.detail || 'Invalid admin key'
-      if (backendResp.status === 429) {
-        return NextResponse.json({ detail: backendErrorDetail }, { status: 429 })
+      if (backendResp.status === 429 || backendResp.status === 503) {
+        return NextResponse.json({ detail: backendErrorDetail }, { status: backendResp.status })
       }
     }
   } catch (backendErr) {
-    console.warn('[Admin Login] Backend unreachable, falling back to local verification:', backendErr)
-  }
-
-  // 2. Local Fallback Verification if Backend was not reachable
-  if (!authenticated) {
+    if (process.env.NODE_ENV === 'production') {
+      return NextResponse.json(
+        { detail: 'Authoritative admin authentication service is unreachable.' },
+        { status: 503 }
+      )
+    }
+    console.warn('[Admin Login] Backend unreachable in development, attempting local key verification:', backendErr)
     const configuredKey = (process.env.ADMIN_ACCESS_KEY || process.env.ADMIN_ACCESS_KEY_4)?.trim()
     if (configuredKey) {
       const expected = Buffer.from(configuredKey)
@@ -78,36 +117,46 @@ export async function POST(request: Request) {
     )
   }
 
-  // Generate session cookie
   const issuedAt = Math.floor(Date.now() / 1000).toString()
   const sig = signature(issuedAt)
-  const value = sig ? `${issuedAt}.${sig}` : ''
+  if (!sig) {
+    return NextResponse.json({ detail: 'Admin session secret is not configured.' }, { status: 503 })
+  }
+  const value = `${issuedAt}.${sig}`
+  const isProd = process.env.NODE_ENV === 'production'
 
+  // Never expose raw admin JWT to browser JavaScript or response JSON
   const response = NextResponse.json(
-    { ok: true, authenticated: true, role: 'admin', access_token: adminToken },
+    { ok: true, authenticated: true, role: 'admin' },
     { headers: { 'Cache-Control': 'no-store' } }
   )
 
-  if (value) {
-    response.cookies.set('admin_session', value, {
+  response.cookies.set('admin_session', value, {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_TTL_SECONDS,
+  })
+
+  if (adminToken) {
+    response.cookies.set('admin_jwt', adminToken, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production' && !process.env.LOCAL_DEV,
+      secure: isProd,
       sameSite: 'lax',
       path: '/',
       maxAge: SESSION_TTL_SECONDS,
     })
   }
 
-  if (adminToken) {
-    response.cookies.set('admin_token', adminToken, {
-      httpOnly: false,
-      secure: process.env.NODE_ENV === 'production' && !process.env.LOCAL_DEV,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: SESSION_TTL_SECONDS,
-    })
-  }
+  // Clear any legacy non-HttpOnly admin_token cookie
+  response.cookies.set('admin_token', '', {
+    httpOnly: false,
+    secure: isProd,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  })
 
   return response
 }
-

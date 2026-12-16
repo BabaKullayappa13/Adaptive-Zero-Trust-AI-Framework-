@@ -199,7 +199,8 @@ class MLBasePaperBenchmark:
         best_metrics = models_eval[best_model_name]
         results = {
             "evaluation_timestamp": pd.Timestamp.utcnow().isoformat(),
-            "dataset": "CICIDS2026 (Canadian Institute for Cybersecurity)",
+            "dataset": "CICIDS2026 Synthetic Benchmark (data/generate_dataset.py)",
+            "dataset_type": "synthetic_benchmark",
             "test_sample_size": len(y_test),
             "best_model": best_model_name,
             "model_benchmarks": models_eval,

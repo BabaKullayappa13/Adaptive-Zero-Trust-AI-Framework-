@@ -895,6 +895,28 @@ class DatabaseManager:
                         expires_at TIMESTAMPTZ NOT NULL,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
+
+                    CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+                        bucket_key VARCHAR(255) PRIMARY KEY,
+                        request_count INTEGER NOT NULL DEFAULT 0,
+                        window_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        blocked_until TIMESTAMPTZ,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+
+                    CREATE TABLE IF NOT EXISTS admin_sessions (
+                        session_id VARCHAR(255) PRIMARY KEY,
+                        token_jti VARCHAR(128) NOT NULL,
+                        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+
+                    CREATE TABLE IF NOT EXISTS revoked_tokens (
+                        jti VARCHAR(128) PRIMARY KEY,
+                        expires_at TIMESTAMPTZ NOT NULL,
+                        revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
                 """)
             else:
                 await conn.execute("""
@@ -1362,10 +1384,42 @@ class DatabaseManager:
                     );
                 """)
 
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+                        bucket_key TEXT PRIMARY KEY,
+                        request_count INTEGER NOT NULL DEFAULT 0,
+                        window_start TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        blocked_until TEXT,
+                        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS admin_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        token_jti TEXT NOT NULL,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        expires_at TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                await conn.execute("""
+                    CREATE TABLE IF NOT EXISTS revoked_tokens (
+                        jti TEXT PRIMARY KEY,
+                        expires_at TEXT NOT NULL,
+                        revoked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
             if self.is_postgres:
                 migration_statements = [
                     "CREATE TABLE IF NOT EXISTS webauthn_credentials (id VARCHAR(255) PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, public_key TEXT NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0, transports TEXT, nickname VARCHAR(255) DEFAULT 'Biometric Passkey', aaguid VARCHAR(100), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), last_used_at TIMESTAMPTZ)",
                     "CREATE TABLE IF NOT EXISTS webauthn_challenges (id VARCHAR(255) PRIMARY KEY, user_id TEXT, challenge TEXT NOT NULL, ceremony_type VARCHAR(50) NOT NULL, expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+                    "CREATE TABLE IF NOT EXISTS rate_limit_buckets (bucket_key VARCHAR(255) PRIMARY KEY, request_count INTEGER NOT NULL DEFAULT 0, window_start TIMESTAMPTZ NOT NULL DEFAULT NOW(), blocked_until TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+                    "CREATE TABLE IF NOT EXISTS admin_sessions (session_id VARCHAR(255) PRIMARY KEY, token_jti VARCHAR(128) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE, expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+                    "CREATE TABLE IF NOT EXISTS revoked_tokens (jti VARCHAR(128) PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL, revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+                    "ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS refresh_jti VARCHAR(128)",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_failed_attempts INTEGER DEFAULT 0",
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_locked_until TIMESTAMPTZ",
@@ -1497,7 +1551,16 @@ class DatabaseManager:
                     "ALTER TABLE users ADD COLUMN face_enrolled_at TEXT",
                     "CREATE TABLE IF NOT EXISTS webauthn_credentials (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, sign_count INTEGER DEFAULT 0, transports TEXT, nickname TEXT DEFAULT 'Biometric Passkey', aaguid TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, last_used_at TEXT, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)",
                     "CREATE TABLE IF NOT EXISTS webauthn_challenges (id TEXT PRIMARY KEY, user_id TEXT, challenge TEXT NOT NULL, ceremony_type TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)",
-                    "CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)"
+                    "CREATE TABLE IF NOT EXISTS password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)",
+                    "CREATE TABLE IF NOT EXISTS rate_limit_buckets (bucket_key TEXT PRIMARY KEY, request_count INTEGER NOT NULL DEFAULT 0, window_start TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, blocked_until TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                    "CREATE TABLE IF NOT EXISTS admin_sessions (session_id TEXT PRIMARY KEY, token_jti TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                    "CREATE TABLE IF NOT EXISTS revoked_tokens (jti TEXT PRIMARY KEY, expires_at TEXT NOT NULL, revoked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+                    "ALTER TABLE user_sessions ADD COLUMN refresh_jti TEXT",
+                    "ALTER TABLE federated_models ADD COLUMN round_id INTEGER",
+                    "ALTER TABLE federated_models ADD COLUMN round_number INTEGER",
+                    "ALTER TABLE federated_models ADD COLUMN model_version TEXT",
+                    "ALTER TABLE federated_models ADD COLUMN participating_clients INTEGER",
+                    "ALTER TABLE federated_models ADD COLUMN model_type TEXT DEFAULT 'fedavg'"
                 ]
                 for stmt in sqlite_migrations:
                     try:

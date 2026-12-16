@@ -205,41 +205,21 @@ class FederatedLearningService:
                 joblib.dump(global_model, self.models_dir / "federated_global_model.joblib")
 
             else:
-                # Statistical realistic fallback simulation with 4 clients
-                noise = float(np.random.uniform(0.001, 0.005))
-                base_acc = min(0.992, 0.965 + (next_round * 0.004))
-                participants_data = [
-                    ("Client 1 (Private Cloud DC-West)", round(base_acc + noise, 4), 0.975, 0.968, 0.971, round(0.042 - (next_round * 0.003), 4), 1680),
-                    ("Client 2 (Public Cloud AWS-East)", round(base_acc - noise, 4), 0.965, 0.962, 0.963, round(0.046 - (next_round * 0.003), 4), 1470),
-                    ("Client 3 (Edge Gateway Central)", round(base_acc + (noise / 2), 4), 0.968, 0.959, 0.963, round(0.050 - (next_round * 0.003), 4), 1049),
-                    ("Client 4 (Hybrid Gateway Edge-South)", round(base_acc, 4), 0.962, 0.955, 0.958, round(0.052 - (next_round * 0.003), 4), 920),
-                ]
-                total_samples = sum(p[6] for p in participants_data)
-                client_summaries = []
-
-                for org_id, acc, prec, rec, f1_val, loss_val, samples in participants_data:
-                    await conn.execute(
-                        """INSERT INTO federated_participants 
-                           (round_id, org_id, local_accuracy, local_loss, data_samples_count, uploaded_at, created_at)
-                           VALUES (%s, %s, %s, %s, %s, NOW(), NOW())""",
-                        (round_id, org_id, acc, loss_val, samples)
-                    )
-                    client_summaries.append({
-                        "client": org_id,
-                        "accuracy": acc,
-                        "precision": prec,
-                        "recall": rec,
-                        "f1_score": f1_val,
-                        "loss": loss_val,
-                        "sample_count": samples,
-                        "aggregation_weight": round(samples / total_samples, 3)
-                    })
-
-                global_acc = round(sum(p[1] * (p[6] / total_samples) for p in participants_data), 4)
-                global_prec = round(sum(p[2] * (p[6] / total_samples) for p in participants_data), 4)
-                global_rec = round(sum(p[3] * (p[6] / total_samples) for p in participants_data), 4)
-                global_f1 = round(sum(p[4] * (p[6] / total_samples) for p in participants_data), 4)
-                global_loss = round(sum(p[5] * (p[6] / total_samples) for p in participants_data), 4)
+                await conn.execute(
+                    "UPDATE federated_rounds SET status = 'failed' WHERE id = %s",
+                    (round_id,)
+                )
+                await conn.commit()
+                return {
+                    "simulation_label": self.FRAMEWORK_LABEL,
+                    "framework_mode": "local_simulation_prototype",
+                    "independent_cloud_deployment": False,
+                    "differential_privacy_enabled": False,
+                    "round_id": round_id,
+                    "round_number": next_round,
+                    "status": "insufficient_training_data",
+                    "message": "Insufficient evaluation data: decentralized training/test partitions unavailable."
+                }
 
             # Insert aggregated global model record
             await conn.execute(
@@ -258,7 +238,9 @@ class FederatedLearningService:
 
             return {
                 "simulation_label": self.FRAMEWORK_LABEL,
-                "framework_mode": "simulation_prototype",
+                "framework_mode": "local_simulation_prototype",
+                "independent_cloud_deployment": False,
+                "differential_privacy_enabled": False,
                 "round_id": round_id,
                 "round_number": next_round,
                 "model_version": model_version,
@@ -304,11 +286,11 @@ class FederatedLearningService:
                     "round_id": r_id,
                     "round_number": int(row[1]),
                     "model_version": str(row[2]),
-                    "target_accuracy": float(row[3] or 0.95),
+                    "target_accuracy": float(row[3]) if row[3] is not None else None,
                     "status": str(row[4]),
                     "created_at": str(row[5]),
-                    "global_accuracy": float(row[6] or 0.95),
-                    "global_loss": float(row[7] or 0.05),
+                    "global_accuracy": float(row[6]) if row[6] is not None else None,
+                    "global_loss": float(row[7]) if row[7] is not None else None,
                     "total_participants": p_count,
                     "total_samples": p_samples
                 })

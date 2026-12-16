@@ -6,6 +6,7 @@ const configuredBackendUrls = [
   process.env.BACKEND_API_URL_3,
   process.env.BACKEND_API_URL_2_2,
   process.env.BACKEND_API_URL_2,
+  process.env.NEXT_PUBLIC_API_URL,
 ]
 
 function isUsableBackendUrl(value) {
@@ -14,14 +15,19 @@ function isUsableBackendUrl(value) {
     const url = new URL(value)
     if (!['http:', 'https:'].includes(url.protocol)) return false
     if (url.hostname === 'localhost' && process.env.VERCEL) return false
-    if (url.hostname.includes('example.com') || url.hostname === frontendHost) return false
+    if (url.hostname.includes('example.com') || (frontendHost && url.hostname === frontendHost)) return false
     return true
   } catch {
     return false
   }
 }
 
-const backendApiUrl = configuredBackendUrls.find(isUsableBackendUrl) || (process.env.VERCEL ? "https://adaptive-zero-trust-ai-framework-yh2l.onrender.com" : "http://localhost:8000")
+const isProductionDeploy = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)
+const resolvedBackendUrl = configuredBackendUrls.find(isUsableBackendUrl)
+if (!resolvedBackendUrl && isProductionDeploy) {
+  throw new Error('[next.config.mjs] FATAL: BACKEND_API_URL (or NEXT_PUBLIC_API_URL) must be configured in production. Hardcoded production fallbacks are disabled.')
+}
+const backendApiUrl = resolvedBackendUrl || 'http://localhost:8000'
 
 const nextConfig = {
   reactStrictMode: true,

@@ -27,35 +27,34 @@ class APIClient {
     this.client = axios.create({
       baseURL: API_BASE_URL.replace(/\/$/, ''),
       timeout: 20000,
+      withCredentials: true,
       headers: {
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       },
     })
 
-    // Attach JWT Bearer token to all requests
+    // Attach user JWT Bearer token (admin requests authenticate via HttpOnly admin_jwt / admin_session cookies)
     this.client.interceptors.request.use(async (config) => {
       if (typeof window !== 'undefined') {
         try {
-          const adminToken = localStorage.getItem('admin_token')
-          const userToken = await getNeonToken()
           const currentPath = window.location.pathname || ''
           const isAdminContext = Boolean(
             currentPath.startsWith('/admin') ||
             (config.url && (
               config.url.includes('/admin') ||
-              config.url.startsWith('/api/admin') ||
-              config.url.startsWith('/api/cloud/gateway') ||
-              config.url.startsWith('/api/simulation') ||
-              config.url.startsWith('/api/federated/rounds')
+              config.url.startsWith('/api/admin')
             ))
           )
-          const token = isAdminContext ? (adminToken || userToken) : (userToken || adminToken)
-          if (token) {
-            config.headers = config.headers || {}
-            config.headers.Authorization = `Bearer ${token}`
+          if (!isAdminContext) {
+            const userToken = await getNeonToken()
+            if (userToken) {
+              config.headers = config.headers || {}
+              config.headers.Authorization = `Bearer ${userToken}`
+            }
           }
         } catch {
-          // Public requests proceed without token
+          // Requests using HttpOnly admin cookies or public health routes proceed without Bearer
         }
       }
       return config

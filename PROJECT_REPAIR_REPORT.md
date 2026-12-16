@@ -1,135 +1,125 @@
-# Adaptive Zero Trust-AI Framework — Project Audit & Repair Report
+# Adaptive Zero Trust-AI Framework — Project Audit, Security Hardening & Repair Report
 
 ## 1. Executive Summary
 
-A full-stack audit, root-cause investigation, repair, and verification pass was completed across the FastAPI backend, Neon Cloud PostgreSQL & SQLite database layer, Neon Auth integration, Next.js 14 frontend, Zero Trust policy engine, and automated test suite.
+A comprehensive full-stack inspection, security hardening (`M1`–`M10`), Neon Auth & PostgreSQL repair, AI/ML & Federated Learning integrity audit, frontend/backend integration cleanup, and end-to-end verification pass was completed across the **Adaptive Zero Trust-AI Framework for Continuous Multi-Factor Authentication in Hybrid Cloud Security**.
 
-Most critically, the recurring `Neon Auth dispatch failed: [Errno 11001] getaddrinfo failed` error and silent Neon PostgreSQL fallback were resolved at their root cause without disabling TLS/certificate verification, suppressing exceptions, bypassing authentication, or using fake OTPs.
-
----
-
-## 2. Issues Identified & Root Causes
-
-| # | Issue | Root Cause | Fix Applied |
-|---|---|---|---|
-| 1 | **`Neon Auth dispatch failed: [Errno 11001] getaddrinfo failed`** during registration, OTP verification, JWKS fetch, and Next.js proxy requests | System DNS resolver (`10.64.205.67` on the local network) returned `Query refused` / `getaddrinfo failed` for `*.aws.neon.tech` and `*.neonauth.*.aws.neon.tech` hostnames, while standard public domains (`google.com`, `neon.tech`) resolved normally. Upstream Neon services were healthy on ports `443` and `5432`. | Created `backend/neon_network.py` and updated `frontend/app/api/neon-auth/[...path]/route.ts` to try OS DNS first and fall back to RFC 8484 DNS-over-HTTPS (Cloudflare `1.1.1.1`, Google `8.8.8.8` / `dns.google`) only when OS DNS fails, preserving TLS SNI (`servername`) and full certificate verification. |
-| 2 | **`uvicorn` on Windows Python 3.12 fell back to local SQLite even when Neon PostgreSQL was reachable** | Running `uvicorn main:app` creates a `ProactorEventLoop` on Windows before `main.py` can install `WindowsSelectorEventLoopPolicy()`, causing `psycopg.AsyncConnection` to fail with `Psycopg cannot use the 'ProactorEventLoop' to run in async mode`. | Added `_ThreadPsycopgConn` and `_ThreadPsycopgCursor` in `backend/database.py` (selected via `_is_proactor_loop()`), plus DoH `hostaddr` fallback inside `_create_pg_connection()`, allowing `uvicorn` to connect directly to Neon Cloud PostgreSQL on Windows. |
-| 3 | **Next.js `/api/neon-auth/[...path]` returned `503 Authentication service is not configured` or `400 INVALID_HOSTNAME`** | (a) `frontend/.env.local` did not define `NEON_AUTH_URL`/`NEON_AUTH_BASE_URL` (defined only in root `.env`), which Next.js does not automatically read when `cwd=frontend`; (b) forwarding `x-forwarded-*` headers with custom HTTPS transport caused Neon Auth edge routing to return `INVALID_HOSTNAME`. | Added safe server-side env fallback lookup (`frontend/.env.local`, `.env`, `../.env`) in `route.ts`, stripped `x-forwarded-*` / `forwarded` headers, and explicitly set `host` to the upstream Neon Auth host. |
-| 4 | **Missing/broken auth & password-reset endpoints (`POST /api/auth/pin/setup`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`) and `password_reset.py` bugs** | Frontend `apiClient` called `/api/auth/pin/setup`, `/api/auth/forgot-password`, and `/api/auth/reset-password`, none of which were registered in `backend/main.py`. Additionally, `PasswordResetService` called `async with await self.db_connect()` (`@asynccontextmanager` cannot be awaited), swallowed `EmailDeliveryError`, lacked `password_reset_tokens` in `_ensure_tables()`, and `forgot_secure_pin_endpoint` claimed recovery emails were sent without calling `email_service`. | Registered all three endpoints in `backend/main.py`, fixed `PasswordResetService`, added `password_reset_tokens` to PostgreSQL and SQLite schemas in `database.py`, wired `send_email` into `forgot_secure_pin_endpoint`, and ensured unconfigured SMTP fails honestly with HTTP `503` instead of claiming delivery succeeded. |
-| 5 | **SQLite compatibility & lock issues (`_convert_query`, `login_mfa_complete`, uninitialized `db_manager`)** | In `database._convert_query()`, `NOW()` was converted to `CURRENT_TIMESTAMP` *before* `NOW() +/- INTERVAL` regexes ran, and `INTERVAL '30 seconds'` was unhandled. In `main.py:login_mfa_complete`, `mfa_challenges` update was not committed before `continuous_orchestrator.create_session()`, causing SQLite lock errors. Calls to `db_manager.get_connection()` before `initialize()` failed without table initialization. | Fixed regex ordering and unit matching (`seconds|minutes|hours|days`) in `_convert_query()`, added `await conn.commit()` after `mfa_challenges` update, added `DENY` policy enforcement in `login_mfa_complete`, enabled SQLite WAL + `busy_timeout=15000`, and auto-initialized `db_manager` on first `get_connection()`. |
-| 6 | **Session revocation & refresh integrity gaps** | `logout_user` passed `session_id` as string to integer `id` column and omitted `session_status = 'REVOKED'`; `refresh_access_token` did not check user suspension/block flags or revoked sessions and omitted authoritative `role` in rotated access tokens. | Updated `refresh_access_token` to enforce active/unblocked/unsuspended status, verify session state, and preserve database `role`; updated `logout_user` to revoke active sessions (`REVOKED`) and write `USER_LOGOUT` audit logs. |
-| 7 | **Hardcoded fallback metrics & frontend UI encoding issues** | `get_dashboard_summary` used `max(users_count, 2)`, `max(active_sessions, 1)`, hardcoded `82.5` trust score, and `0` active threats; `ingest_continuous_events` defaulted location to San Francisco; `get_ai_monitoring_overview` defaulted latency to `14.8`; frontend auth pages displayed `?` mojibake strings and generic password-reset errors. | Replaced fallbacks in `main.py` with live database aggregations (`0.0` / `None` when empty); guarded `loginMfaComplete` in `frontend/lib/auth-store.ts` against storing tokens on `DENY`; improved error display & query param prefill in `forgot-password` / `reset-password`; fixed `?` mojibake characters across auth pages. |
+All critical authentication, authorization, session-binding, persistent rate-limiting, admin cookie security, Neon JWKS/DNS connectivity, SQLite migration parity, and fabricated AI/ML fallback issues were repaired at their root causes without bypassing authentication, lowering security protections, deleting legitimate database records, or fabricating metrics.
 
 ---
 
-## 3. Files Created & Modified
+## 2. Security & Reliability Issues Remediated (M1–M10 + Infrastructure & AI/ML)
+
+| Issue ID | Problem | Root Cause | Files Modified | Fix Implemented | Test Performed & Result |
+|---|---|---|---|---|---|
+| **M1** | Monitoring, telemetry, research, and federated endpoints exposed data without authentication or user scoping | `/api/dashboard/summary`, `/api/zero-trust/control-panel`, `/api/cloud/gateway/telemetry`, `/api/policies/audit/stats`, `/api/explainability/feature-importance`, `/api/federated/*`, and `/api/research/*` lacked `Depends(get_current_user)` and user-ID filtering | `backend/main.py` | Enforced `Depends(get_current_user)` across all monitoring, gateway, research, explainability, and federated endpoints; scoped `/api/dashboard/summary`, `/api/zero-trust/control-panel`, `/api/cloud/gateway/telemetry`, and `/api/policies/audit/stats` to authenticated user records (`WHERE user_id = %s`) for ordinary users while retaining global visibility for admins | **PASS** (`test_m1_unauthenticated_access_rejected` & `test_m1_dashboard_summary_user_scoping` + live `uvicorn` HTTP `401` checks) |
+| **M2** | `setup_secure_pin_endpoint()` could be invoked without an active challenge or verified-email guard | Only checked existing PIN existence without requiring a verified email, short-lived `PIN_SETUP` challenge or Bearer session, and atomic conditional DB update | `backend/main.py`, `frontend/lib/auth-store.ts` | Enforced rate limits, `email_verified = TRUE` check, signed `PIN_SETUP`/`MFA_SECURE_PIN` challenge token (`mfa_challenges`) or owner Bearer verification, and atomic SQL `WHERE id = %s AND (pin_hash IS NULL OR secure_pin_configured = FALSE)` (`409` on concurrent/duplicate overwrite); propagated `azt_pin_setup_token` in frontend auth store | **PASS** (`test_m2_pin_setup_requires_challenge_and_is_single_use`) |
+| **M3** | Session validation lacked strict `jti` revocation, ownership checks, admin DB sessions, and Neon verified-email policy | Local JWT validation accepted tokens missing `session_id` or unowned sessions, lacked a persistent `revoked_tokens` table, and did not track admin session revocation in DB | `backend/security.py`, `backend/database.py`, `backend/main.py` | Added `revoked_tokens` and `admin_sessions` tables, `revoke_token_jti` / `is_token_jti_revoked`, strict `session_id` + `WHERE id = %s AND user_id = %s` ownership checks, inactivity auto-locking (`423`), DB `admin_sessions` checks, `refresh_jti` rotation tracking, and verified-email requirement for `neon_auth_jwks` tokens | **PASS** (`test_m3_session_binding_revocation_and_inactivity_lock`, `test_admin_single_session_revocation`, `test_auth_refresh_token_rotation`) |
+| **M4** | Existing rate limiter was in-memory only and not wired across auth endpoints | `RateLimiter` stored counters only in process memory (`defaultdict`/`dict`) without Redis/DB persistence or endpoint guards | `backend/rate_limiter.py`, `backend/database.py`, `backend/main.py`, `.env.example` | Rewrote `RateLimiter` to support Redis (`REDIS_URL`), persistent DB fallback (`rate_limit_buckets`), and in-memory fallback; wired `enforce_rate_limit` into `login`, `register`, `verify-email`, `resend-email-verification`, `setup-secure-pin`, `verify-secure-pin`, `verify-pin`/`challenge-verify`, `forgot-secure-pin`, `reset-secure-pin`, `forgot-password`, `reset-password`, and `admin_login` | **PASS** (`test_m4_m5_persistent_rate_limiter_and_admin_lockout`) |
+| **M5** | Admin brute-force lockouts used process-local counters and admin tokens lacked server-side revocation | `_admin_failed_attempts` and `_admin_lockout_until` lived in Python globals, resetting on restart and bypassing multi-worker sharing | `backend/main.py`, `backend/security.py`, `backend/rate_limiter.py` | Replaced process-local admin failure globals with persistent `rate_limiter` lockouts (`admin_login:global`), persisted `admin_sessions` on login, and added `POST /api/admin/logout` to deactivate `admin_sessions` and revoke `jti` | **PASS** (`test_admin_login_brute_force_lockout`, `test_m4_m5_persistent_rate_limiter_and_admin_lockout`, live `/api/admin/login` -> `/api/admin/logout` -> `401` probe) |
+| **M6** | Admin JWT exposed in readable `admin_token` cookie, `localStorage`, and JSON response | `frontend/app/api/admin/login/route.ts` set `httpOnly: false` `admin_token` and returned `access_token` in JSON; `admin/login/page.tsx` and `lib/api.ts` persisted/read `localStorage.admin_token` | `frontend/app/api/admin/login/route.ts`, `frontend/app/api/admin/logout/route.ts`, `frontend/app/admin/login/page.tsx`, `frontend/lib/api.ts`, `backend/security.py` | Stored admin JWT strictly in `HttpOnly` `admin_jwt` + signed `HttpOnly` `admin_session` cookies; removed `access_token` from JSON response; cleared legacy `admin_token` cookie & `localStorage`; enabled `withCredentials: true` + `X-Requested-With`; enforced same-origin check on Next admin auth routes | **PASS** (Live `next start` + `uvicorn` probe confirmed `HttpOnly` `admin_jwt` & `admin_session`, no token in JSON, `200` on `/api/admin/metrics/summary`, `401` after logout) |
+| **M7** | Hardcoded production backend fallback URL in Next.js config | `frontend/next.config.mjs` silently fell back to a hardcoded external backend URL if env vars were unset | `frontend/next.config.mjs` | Removed hardcoded production URL fallback; `next.config.mjs` validates configured URLs and throws a fatal error in production (`NODE_ENV=production` / `VERCEL`) if `BACKEND_API_URL` or `NEXT_PUBLIC_API_URL` is missing/invalid | **PASS** (`npm run build` with valid config & code inspection) |
+| **M8** | Neon JWKS verification lacked explicit issuer, allowed-alg, and key-rotation safeguards | Needed strict asymmetric allowlist, issuer/audience validation, and cached-JWK refresh on rotation | `backend/security.py` | Enforced `["EdDSA", "RS256", "ES256"]` allowlist, configured `NEON_AUTH_ISSUER` / origin issuer validation (required in prod), optional `NEON_AUTH_AUDIENCE` validation, `exp` verification, non-empty subject check, and single retry on `PyJWKClientError` for key rotation | **PASS** (`test_m8_neon_jwks_rejects_bad_alg_and_issuer_and_handles_rotation` & `test_live_neon_jwks_reachable`) |
+| **M9** | Passwords >72 bytes silently truncated by bcrypt, and weak password acceptance | Raw `bcrypt.hashpw` ignores bytes beyond byte 72, causing suffix collisions | `backend/security.py`, `backend/main.py` | Added `validate_password_strength()`; pre-hashed `>72`-byte passwords with SHA-256 (`bcrypt-sha256$` prefix) before bcrypt while keeping standard `$2*$` compatibility for `<=72`-byte passwords; wired strength check into `register` and `reset-password` | **PASS** (`test_m9_long_password_hashing_and_strength_policy` & `test_password_hashing`) |
+| **M10** | Missing request body limit, cookie CSRF guard, and upload filename sanitization | Unbounded payloads could reach handlers; cookie-authenticated mutations lacked cross-origin rejection; upload filenames were passed unsanitized | `backend/main.py`, `backend/image_classifier.py` | Added `MAX_REQUEST_BODY_BYTES = 12 * 1024 * 1024` (`413`), Origin/Referer CSRF middleware on cookie-authenticated mutations without Bearer (`403`), and `Path(filename).name` + regex allowlist sanitization in `ImageClassifierService` | **PASS** (`test_m10_upload_filename_sanitization` & `test_m10_csrf_rejects_cross_origin_cookie_mutation`) |
+| **Phase 3 (Neon DNS & Windows DB)** | `Neon Auth dispatch failed: [Errno 11001] getaddrinfo failed` and Windows `ProactorEventLoop` SQLite fallback | Local DNS `10.64.205.67` refused `*.aws.neon.tech` queries; `uvicorn` uses `ProactorEventLoop` on Windows | `backend/neon_network.py`, `backend/database.py`, `frontend/app/api/neon-auth/[...path]/route.ts` | Added OS-DNS-first + RFC 8484 DoH fallback (`1.1.1.1`/`8.8.8.8`) preserving TLS SNI/cert validation, `_ThreadPsycopgConn` for Windows `ProactorEventLoop`, and SQLite migration parity (`federated_models`, `password_reset_tokens`, `rate_limit_buckets`, `admin_sessions`, `revoked_tokens`) | **PASS** (`test_live_neon_auth_dns_and_ok`, `test_live_neon_jwks_reachable`, `test_live_neon_postgres_read_write_roundtrip`, `GET /health/db`, `GET /health/neon-auth`) |
+| **Phase 6 & 7 (AI/ML & FL Honesty)** | Hardcoded fallback metrics (`100.0`, `98.2`, `0.003`, `99.67`, `58.4`, `98.7`, `99.98`, `1.2`, `0.975`) masked missing evaluation/training data | Backend evaluation/FL modules and admin UI pages fell back to hardcoded metrics when `evaluation_results.json` or partitions were missing | `backend/research_evaluation.py`, `backend/ieee_baseline_comparison.py`, `backend/federated_learning.py`, `backend/ml_model_training.py`, `backend/ml_base_paper_models.py`, `backend/main.py`, `frontend/app/admin/research/page.tsx`, `frontend/app/admin/performance/page.tsx` | Removed all fabricated fallback numbers; returned `"Insufficient evaluation data"` / `null` when missing; labeled CICIDS2026 synthetic benchmark provenance explicitly; returned `insufficient_training_data` cleanly when FL partitions are absent and marked FL as `local_simulation_prototype` | **PASS** (`test_phase6_research_evaluation_no_fabricated_metrics`, `test_phase7_federated_learning_requires_real_partitions`, `test_ml_pipeline.py`) |
+
+---
+
+## 3. Complete List of Modified & Created Files
 
 ### Created
-- `backend/neon_network.py` — Resilient DNS resolver (OS DNS + RFC 8484 DoH fallback), `ResilientAnyIOBackend`, `ResilientSyncBackend`, `create_resilient_async_client`, `create_resilient_sync_client`, `classify_neon_error`, and `diagnose_neon_http_endpoint`.
-- `tests/test_neon_auth_and_flows.py` — Unit, mocked-SMTP/HTTP, and live Neon Cloud Auth & PostgreSQL integration tests.
-- `PROJECT_REPAIR_REPORT.md` — This audit and verification report.
+- `backend/neon_network.py` — OS DNS + DoH fallback (`ResilientAnyIOBackend`, `ResilientSyncBackend`, `create_resilient_async_client`, `create_resilient_sync_client`, error classification & endpoint diagnostics).
+- `tests/test_neon_auth_and_flows.py` — Neon network/auth/DB/SMTP/Zero Trust integration & unit tests.
+- `tests/test_security_hardening_m1_m10.py` — Security hardening (`M1`–`M10`) & AI/FL honest-reporting test suite (11 tests).
+- `PROJECT_REPAIR_REPORT.md` — Comprehensive audit and repair report.
 
 ### Modified
-- `backend/database.py` — Added DoH fallback in `_create_pg_connection()`, Windows `ProactorEventLoop` compatibility adapter (`_ThreadPsycopgConn`, `_ThreadPsycopgCursor`), `_convert_query()` interval conversion fix, auto-initialization guard + SQLite WAL/busy timeout, `password_reset_tokens` schema creation, and structured health diagnostics.
-- `backend/security.py` — Added `ResilientPyJWKClient` using `create_resilient_sync_client`, and enhanced `get_jwks_status()` with `dns_source`, `error_category`, and `error_detail`.
-- `backend/password_reset.py` — Fixed `async with self.db_connect()`, email normalization, `EmailDeliveryError` handling & token cleanup, and `user_sessions` revocation upon password reset.
-- `backend/main.py` — Integrated `create_resilient_async_client` and `classify_neon_error` into `/api/auth/register`, `/api/auth/verify-email`, and `/api/auth/resend-email-verification`; added `/health/neon-auth` & `/api/health/neon-auth`; wired `/api/auth/pin/setup`, `/api/auth/forgot-password`, and `/api/auth/reset-password`; fixed `login_mfa_complete`, `forgot_secure_pin_endpoint`, `refresh_access_token`, and `logout_user`; removed hardcoded dashboard/AI/location fallbacks; added port `3001` to non-production CORS fallback.
-- `backend/requirements.txt` — Documented `pillow>=10.0.0`.
-- `.env.example` — Documented `ENVIRONMENT`, `BOOTSTRAP_ADMIN_*`, `ALLOWED_ORIGINS` (`3000`/`3001`), EdDSA/RS256/ES256 JWKS note, and accurate SMTP requirements.
-- `frontend/app/api/neon-auth/[...path]/route.ts` — Added DoH lookup fallback (`resolveWithDohFallback`, `resilientFetchUpstream`), root `.env` fallback lookup for `NEON_AUTH_*`, and cleaned forwarded headers.
-- `frontend/lib/auth-store.ts` — Guarded `loginMfaComplete` against storing tokens when `policy_decision === 'DENY'` or `ACCESS_RESTRICTED_BY_POLICY`.
-- `frontend/app/auth/forgot-password/page.tsx` & `frontend/app/auth/reset-password/page.tsx` — Surfaced real backend API error details (`getApiErrorMessage`) and pre-filled reset `email`/`token` URL parameters.
-- `frontend/app/auth/register/page.tsx`, `frontend/app/setup-secure-pin/page.tsx`, `frontend/app/forgot-secure-pin/page.tsx`, `frontend/app/reset-secure-pin/page.tsx`, `frontend/app/security/page.tsx` — Replaced corrupted `?` UI characters with `—`, `•`, and `×`.
-- `tests/test_database.py` & `tests/test_security_remediation.py` — Supported both PostgreSQL (`information_schema.tables`, `bool`) and SQLite (`sqlite_master`, `0`/`1`) and added `password_reset_tokens` check.
+- `backend/database.py` — Added `rate_limit_buckets`, `admin_sessions`, `revoked_tokens`, `password_reset_tokens` schemas, `user_sessions.refresh_jti`, missing SQLite `federated_models` migration columns, Windows `ProactorEventLoop` psycopg thread adapter, DoH hostaddr fallback, and `_convert_query()` fixes.
+- `backend/rate_limiter.py` — Persistent multi-backend `RateLimiter` (Redis -> DB -> memory fallback) with `check_and_increment`, `enforce_rate_limit`, `record_failed_attempt`, `get_lockout_remaining`, and `clear_failed_attempts`.
+- `backend/security.py` — `ResilientPyJWKClient`, hardened `verify_neon_jwks_token`, `validate_password_strength`, `>72`-byte SHA-256 pre-hashed bcrypt (`bcrypt-sha256$`), `revoke_token_jti`/`is_token_jti_revoked`, strict `get_current_user` session/ownership/inactivity checks, and `get_current_admin_user` `HttpOnly` `admin_jwt` cookie support.
+- `backend/main.py` — Applied `M1` auth/scoping, `M2` PIN challenge + atomic setup, `M3` refresh/logout revocation, `M4`/`M5` persistent rate limits & `admin_sessions` + `/api/admin/logout`, `M10` payload cap (`413`) + cookie CSRF guard (`403`), removed hardcoded fallback metrics, and wired resilient Neon HTTP + SMTP failure handling.
+- `backend/password_reset.py` — Fixed DB context usage, normalized email, deleted tokens on failed SMTP delivery, and revoked sessions on password reset.
+- `backend/image_classifier.py` — Sanitized uploaded filenames against path traversal (`M10`).
+- `backend/research_evaluation.py`, `backend/ieee_baseline_comparison.py`, `backend/federated_learning.py`, `backend/ml_model_training.py`, `backend/ml_base_paper_models.py` — Removed all fabricated fallback metrics (`100.0`, `98.2`, `0.003`, `0.975`, `0.965`, etc.) and clearly documented synthetic benchmark & local FL prototype status.
+- `backend/requirements.txt` & `.env.example` — Added `pillow>=10.0.0`, `REDIS_URL`, `ADMIN_EMAIL`, `ENVIRONMENT`, `BOOTSTRAP_ADMIN_*`, and `ALLOWED_ORIGINS`.
+- `frontend/next.config.mjs` — Removed hardcoded Render production fallback URL; enforced explicit backend URL in production.
+- `frontend/app/api/admin/login/route.ts` & `frontend/app/api/admin/logout/route.ts` — Moved admin JWT strictly to `HttpOnly` `admin_jwt` + `admin_session` cookies, removed JSON token leak, added origin validation, and forwarded backend logout revocation.
+- `frontend/app/admin/login/page.tsx` & `frontend/lib/api.ts` — Removed `localStorage.admin_token` storage/reads; enabled `withCredentials: true` and `X-Requested-With`.
+- `frontend/lib/auth-store.ts` — Added `DENY` guard on `loginMfaComplete` and `azt_pin_setup_token` propagation.
+- `frontend/app/admin/research/page.tsx` & `frontend/app/admin/performance/page.tsx` — Replaced hardcoded fallback UI metrics with `null` / `'Insufficient data'` unavailable states.
+- `frontend/app/api/neon-auth/[...path]/route.ts`, `frontend/app/auth/*`, `frontend/app/*pin*`, `frontend/app/security/page.tsx` — DoH fallback proxy, surface real API errors, and clean character encoding.
+- `tests/test_admin_security.py`, `tests/test_authentication.py`, `tests/test_database.py`, `tests/test_gateway_and_ai_monitoring.py`, `tests/test_security_remediation.py` — Fixed parameterized `LIKE` cleanup queries, `@pytest_asyncio.fixture(autouse=True)`, active session bindings, and PG/SQLite compatibility.
 
 ---
 
-## 4. Dependencies & Environment Verification
+## 4. Verification & Test Results (Executed After Final Edits)
 
-- **Python virtual environment (`backend/.venv`)**: All required packages (`fastapi`, `uvicorn`, `psycopg`, `PyJWT`, `bcrypt`, `pyotp`, `scikit-learn`, `numpy`, `pandas`, `httpx`, `aiosqlite`, `pillow`) were already present. Added `pillow>=10.0.0` to `backend/requirements.txt` so fresh installs include image intelligence dependencies.
-- **Node dependencies (`frontend/node_modules`)**: Verified intact via `npm run type-check` and clean `npm run build` (`Next.js 14.2.35`).
+### A. Backend Compilation & Full Automated Test Suite
 
----
-
-## 5. Verification & Test Results
-
-All checks below were executed **after the final code edits**:
-
-### A. Backend & Database Checks (`pytest` + `py_compile`)
-
-| Suite / Check | Scope | Mode / Dependency | Result | Count |
+| Check / Test Suite | Scope | Mode / Environment | Result | Passed / Total |
 |---|---|---|---|---|
-| `py_compile` on modified backend modules | Syntax & bytecode compile | Local | **PASS** | 6/6 files |
-| `tests/test_admin_security.py` | Admin key login, lockout, RBAC, lifecycle, downloads, AI overview | Live Neon PostgreSQL (via DoH) | **PASS** | 11/11 |
-| `tests/test_authentication.py` | Password/PIN hashing, JWTs, JWKS status, MFA/AI login, refresh rotation | Live Neon PostgreSQL + Live Neon JWKS | **PASS** | 11/11 |
-| `tests/test_continuous_auth.py` | Continuous session lifecycle & anomalous telemetry triggers | Live Neon PostgreSQL | **PASS** | 2/2 |
-| `tests/test_database.py` | DB initialization & 14 critical tables check | Live Neon PostgreSQL | **PASS** | 2/2 |
-| `tests/test_federated_learning.py` | FL simulation round & rounds history | Live Neon PostgreSQL | **PASS** | 2/2 |
-| `tests/test_gateway_and_ai_monitoring.py` | Gateway evaluation, filters, image AI integrity, challenge policy | Live Neon PostgreSQL | **PASS** | 5/5 |
-| `tests/test_health_smoke.py` | App health & auth route registration | In-process ASGI | **PASS** | 3/3 |
-| `tests/test_ml_pipeline.py` | CICIDS2026 dataset, joblib artifacts, metrics, inference | Local ML artifacts | **PASS** | 4/4 |
-| `tests/test_security_remediation.py` | Challenge token binding, IDOR, single-use MFA, fail-secure ML, session locks | Live Neon PostgreSQL | **PASS** | 5/5 |
-| `tests/test_zero_trust_policy.py` | Active policy retrieval & dual-layer XAI explanations | Live Neon PostgreSQL | **PASS** | 2/2 |
-| `tests/test_neon_auth_and_flows.py` (Unit & Mocked) | Error classification, mocked DoH DNS fallback, JWT expiry/tamper, unconfigured SMTP HTTP 503, mocked-SMTP password reset, mocked-Neon E2E auth+logout lifecycle | Mocked external HTTP/SMTP + Live Neon DB | **PASS** | 7/7 |
-| `tests/test_neon_auth_and_flows.py` (Live Neon Integration) | Live Neon Auth `/ok` over DoH, live JWKS `EdDSA` key check, live Neon PostgreSQL write/readback round-trip, `/health/*` endpoints | Real Neon Cloud HTTPS & PostgreSQL | **PASS** | 4/4 |
-| **Total `pytest tests -v`** | **Complete backend regression & integration suite** | **Mixed (see rows above)** | **PASS** | **57/57** |
+| `backend\.venv\Scripts\python.exe -m py_compile ...` | All 10 modified `backend/*.py` files | Local | **PASS** | **10 / 10** |
+| `tests/test_admin_security.py` | Admin key login, persistent lockout, RBAC, lifecycle, downloads, AI overview | Live Neon PostgreSQL (DoH) | **PASS** | **11 / 11** |
+| `tests/test_authentication.py` | Hashing, JWTs, JWKS status, MFA/AI login, refresh rotation, admin revocation | Live Neon PostgreSQL + JWKS | **PASS** | **11 / 11** |
+| `tests/test_continuous_auth.py` | Continuous session lifecycle & anomalous telemetry risk triggers | Live Neon PostgreSQL | **PASS** | **2 / 2** |
+| `tests/test_database.py` | Schema initialization & critical table checks | Live Neon PostgreSQL | **PASS** | **2 / 2** |
+| `tests/test_federated_learning.py` | Federated simulation round & history retrieval | Live Neon PostgreSQL + local synthetic partitions | **PASS** | **2 / 2** |
+| `tests/test_gateway_and_ai_monitoring.py` | Gateway evaluation, filters, image AI integrity, challenge policy | Live Neon PostgreSQL | **PASS** | **5 / 5** |
+| `tests/test_health_smoke.py` | FastAPI health & auth route registration | In-process ASGI | **PASS** | **3 / 3** |
+| `tests/test_ml_pipeline.py` | CICIDS2026 synthetic dataset, joblib artifacts, metrics, inference | Local ML artifacts | **PASS** | **4 / 4** |
+| `tests/test_neon_auth_and_flows.py` | DoH fallback, error taxonomy, live Neon Auth `/ok`, live JWKS, live PG roundtrip, health endpoints, mocked E2E login/logout, SMTP `503` fail-closed | Mixed (Live Neon + mocked SMTP/E2E) | **PASS** | **11 / 11** |
+| `tests/test_security_hardening_m1_m10.py` | `M1` auth/scoping, `M2` PIN challenge, `M3` session ownership/inactivity `423`/JTI revoke, `M4`/`M5` persistent RL/lockout, `M8` JWKS alg/iss/rotation, `M9` `>72`-byte passwords, `M10` traversal/CSRF, Phase 6 & 7 no-fabrication checks | Live Neon PostgreSQL + mocked JWKS unit tests | **PASS** | **11 / 11** |
+| `tests/test_security_remediation.py` | Challenge cryptographic binding, IDOR `ensure_owner`, single-use MFA, fail-secure ML, session locks | Live Neon PostgreSQL | **PASS** | **5 / 5** |
+| `tests/test_zero_trust_policy.py` | Policy retrieval & dual-layer XAI explanations | Live Neon PostgreSQL | **PASS** | **2 / 2** |
+| **Full `pytest tests -v --tb=short` Total** | **All automated backend unit, security, ML & live DB/Neon integration tests** | **Live Neon PostgreSQL + Neon JWKS/Auth + isolated unit mocks** | **PASS** | **68 / 68 (0 failed, 0 errors, 0 skipped)** |
 
-### B. Frontend Build & Type Checks
+*(Exact command duration: `274.29s`, 5 deprecation/sklearn feature-name warnings, 0 failures.)*
+
+### B. Frontend Type-Check, Lint, Build & Secret-Leak Scan
 
 | Check | Command | Result | Details |
 |---|---|---|---|
 | TypeScript Check | `cd frontend && npm run type-check` | **PASS** | `tsc --noEmit` exited `0` with 0 errors. |
-| Production Build | `cd frontend && npm run build` | **PASS** | Clean build compiled 41/41 static pages and dynamic API routes (`/api/admin/login`, `/api/admin/logout`, `/api/neon-auth/[...path]`) with exit code `0`. |
+| ESLint Check | `cd frontend && npm run lint` | **PASS** | `next lint` exited `0` (`✔ No ESLint warnings or errors`). |
+| Production Build | `cd frontend && npm run build` | **PASS** | Clean build (`rm -rf .next`) compiled **41 / 41** routes/pages + middleware (`26.9 kB`) with exit code `0`. *(Ran outside Windows sandbox after sandboxed `mkdir` hit transient `EPERM`.)* |
+| Client Bundle Leak Check | Scan `frontend/.next/static/**/*.js` for `neon.tech\|DATABASE_URL\|ADMIN_ACCESS_KEY\|SECRET_KEY\|npg_` | **PASS** | `0` matches found in client-side JS bundles. |
 
-> **Windows Sandbox Note:** Running `npm run build` inside the restricted sandbox triggered transient Windows `EPERM: operation not permitted, mkdir` errors inside `frontend/.next`. Rebuilding cleanly outside the sandbox succeeded with exit code `0`.
+### C. Live Runtime End-to-End Probe (`uvicorn` + `next start`)
 
-### C. Live Server Runtime Probe (`uvicorn` + `next start`)
+Executed `live_probe.py` against freshly started `uvicorn main:app` (`127.0.0.1:18000`) and `next start` (`127.0.0.1:13000`, `NODE_ENV=production`):
 
-Executed `live_probe.py` against freshly started `uvicorn main:app` (`127.0.0.1:8010`) and `next start` (`127.0.0.1:3010`):
-
-| Endpoint | HTTP Status | Observed Response Summary | Status |
+| Check / Endpoint | Status Code | Verified Behavior | Result |
 |---|---|---|---|
-| `GET /health` | `200` | `"status":"healthy"`, `"database":"connected"`, `"ai_engine":"operational"` | **PASS** |
-| `GET /health/db` | `200` | `"engine":"postgresql"`, `"dns_source":"doh_cloudflare"`, `"connected":true` | **PASS** |
-| `GET /health/jwks` | `200` | `"status":"healthy"`, `"configured":true`, reachable Neon Auth JWKS | **PASS** |
-| `GET /health/neon-auth` | `200` | `"reachable":true`, `"category":"ok"`, `"dns_source":"doh_cloudflare"`, `"http_status":200` | **PASS** |
-| `GET /api/dashboard/summary` | `200` | Live Neon PostgreSQL counts (`total_users`: 177, `active_sessions`: 85, `total_security_events`: 534, `average_trust_score`: 88.38, `active_threats_count`: 29) | **PASS** |
-| `GET /api/neon-auth/ok` (Next.js proxy) | `200` | `{"ok":true}` from Neon Auth via DoH + TLS SNI | **PASS** |
-| `GET /auth/login` | `200` | Rendered HTML response | **PASS** |
-| `GET /auth/register` | `200` | Rendered HTML response | **PASS** |
-| `GET /auth/forgot-password` | `200` | Rendered HTML response | **PASS** |
-
-> **Scope Note on Live Email Dispatch:** Earlier diagnostic verification confirmed live Neon Auth `POST /sign-up/email` (`200`) and `POST /email-otp/send-verification-otp` (`200 {"success":true}`). Full inbox OTP retrieval requires reading a real external email inbox, and backend password/PIN recovery (`forgot-password`, `forgot-secure-pin`) requires configuring real `SMTP_*` credentials in `.env` (unconfigured environments fail closed with HTTP `503`).
+| `GET http://127.0.0.1:18000/health` | `200` | Backend healthy with live DB & ML engine loaded | **PASS** |
+| `GET http://127.0.0.1:18000/health/db` | `200` | Neon Cloud PostgreSQL connected (`doh_cloudflare`) | **PASS** |
+| `GET http://127.0.0.1:18000/health/jwks` | `200` | Live Neon Auth JWKS reachable | **PASS** |
+| `GET http://127.0.0.1:18000/health/neon-auth` | `200` | Live Neon Auth `/ok` reachable | **PASS** |
+| Unauthenticated `GET /api/dashboard/summary`, `/api/cloud/gateway/telemetry`, `/api/research/metrics/latest` | `401` | Anonymous access blocked (`M1`) | **PASS** |
+| `GET http://127.0.0.1:13000/auth/login`, `/admin/login`, `/api/neon-auth/ok` | `200` | Frontend SSR pages & Neon Auth proxy operational | **PASS** |
+| `POST http://127.0.0.1:13000/api/admin/login` | `200` | No `access_token` / `admin_token` in JSON; sets `HttpOnly` `admin_jwt` + `admin_session` (`M6`) | **PASS** |
+| `GET http://127.0.0.1:18000/api/admin/metrics/summary` (with `admin_jwt` cookie) | `200` | Cookie-authenticated backend admin endpoint works | **PASS** |
+| `POST http://127.0.0.1:13000/api/admin/logout` -> retry `GET /api/admin/metrics/summary` with old `admin_jwt` | `200` -> `401` | Server-side `admin_sessions` deactivation + `jti` revocation enforced (`M3`/`M5`/`M6`) | **PASS** |
 
 ---
 
-## 6. Security Improvements
+## 5. Honest Operational Notes & Remaining Manual Configuration
 
-- **TLS & Certificate Integrity Preserved**: DNS-over-HTTPS resolution resolves IP addresses while binding TLS verification and SNI (`servername`) strictly to the original `*.neon.tech` hostname.
-- **No Silent Fallbacks or Fake Deliveries**: Unconfigured SMTP for password reset or Secure PIN recovery now returns HTTP `503` with clear diagnostics instead of returning mock success responses, and undelivered reset tokens are deleted immediately.
-- **Fail-Closed Policy Enforcement**: `login_mfa_complete` revokes the newly created session and rejects login (`403`) if the continuous Zero Trust evaluation returns `DENY`; `frontend/lib/auth-store.ts` also refuses to persist tokens on `DENY`.
-- **Token Rotation & Session Revocation**: `refresh_access_token` checks active/unblocked/unsuspended account state, rejects revoked/locked/expired sessions, and preserves database `role`; `logout_user` marks sessions `REVOKED` and emits `USER_LOGOUT` audit logs.
-- **Zero Secret Leakage**: Health and diagnostic endpoints expose error categories (`dns_resolution`, `ssl_failure`, `network_connectivity`, `api_endpoint_failure`) without exposing `DATABASE_URL`, SMTP passwords, OTPs, or reset tokens.
+1. **Email / SMTP Delivery (`forgot-password`, `forgot-secure-pin`)**: `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM_EMAIL` are not configured in `.env`. Password and PIN recovery endpoints intentionally fail closed (`HTTP 503`) rather than fabricating email delivery until real SMTP credentials are provided.
+2. **OS Network DNS (`10.64.205.67`)**: The local network DNS server refuses `*.aws.neon.tech` lookups. Runtime DoH fallback (`1.1.1.1` / `8.8.8.8`) resolves this transparently inside both backend (`neon_network.py`) and Next.js (`/api/neon-auth/[...path]`) while preserving full TLS SNI & certificate checks.
+3. **Redis (Optional Multi-Worker Store)**: `REDIS_URL` is documented in `.env.example`. When unset, `RateLimiter` persists rate limits and lockouts in PostgreSQL/SQLite (`rate_limit_buckets`). Setting `REDIS_URL` is recommended for high-concurrency multi-replica deployments.
+4. **AI/ML Dataset Provenance & Federated Learning Scope**:
+   - The active models (`backend/models/evaluation_results.json`) are evaluated on a held-out split of the **synthetic CICIDS2026 benchmark dataset** (`data/generate_dataset.py`), explicitly labeled as `synthetic_benchmark` rather than real enterprise production telemetry.
+   - `FederatedLearningService` operates as a **local simulation prototype** (`local_simulation_prototype`) across on-disk partitions (`data/federated_clients`) rather than an independent multi-node distributed cloud deployment with differential privacy.
+5. **Production Startup Instructions**:
+   - Set `ENVIRONMENT=production`, a unique high-entropy `SECRET_KEY`, strong `ADMIN_ACCESS_KEY`, `DATABASE_URL`, `NEON_AUTH_URL`, `NEON_AUTH_ISSUER`, `BACKEND_API_URL`, `FRONTEND_URL`, `ALLOWED_ORIGINS`, and real `SMTP_*` credentials (plus optional `REDIS_URL`).
+   - Run backend: `cd backend && .venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000`
+   - Build & run frontend: `cd frontend && npm ci && npm run build && npm run start`
 
 ---
 
-## 7. Remaining Issues & Manual Configuration Requirements
+## 6. Production-Readiness Assessment
 
-1. **Local Network DNS (`10.64.205.67`)**: The current machine/network DNS server refuses queries for `*.aws.neon.tech` / `*.neonauth.*.aws.neon.tech`. Application-layer DoH fallback resolves this automatically at runtime, though configuring system DNS to Cloudflare (`1.1.1.1`) or Google (`8.8.8.8`) is recommended for native OS tools (`psql`, `nslookup`).
-2. **SMTP Configuration for Password & PIN Recovery**: `.env` does not currently define `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, or `SMTP_FROM_EMAIL`. Configure real SMTP provider credentials in `.env` before using `/api/auth/forgot-password` or `/api/auth/forgot-secure-pin` in production.
-3. **Production Deployment Checklist**:
-   - Set `ENVIRONMENT=production` and a strong unique `SECRET_KEY` (PostgreSQL is strictly required in production; SQLite fallback is disabled).
-   - Set `ADMIN_ACCESS_KEY` to a high-entropy server-side secret.
-   - Configure `FRONTEND_URL` and `ALLOWED_ORIGINS` to match the deployed domain.
-   - Start backend:
-     ```powershell
-     cd backend
-     .venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000
-     ```
-   - Build & start frontend:
-     ```powershell
-     cd frontend
-     npm install
-     npm run build
-     npm run start
-     ```
+- **Security & Auth Controls (`M1`–`M10`)**: Verified (`68/68` pytest tests, live `uvicorn` + `next start` probe, `0` client bundle secret leaks). Ready for controlled/staging or single-region deployment once production environment secrets (`SECRET_KEY`, `ADMIN_ACCESS_KEY`, `SMTP_*`, `ALLOWED_ORIGINS`, `BACKEND_API_URL`) are configured.
+- **ML & Federated Scope**: Ready for academic/prototype demonstration with transparent dataset & simulation labeling; real-world production deployment should calibrate models on captured enterprise behavioral traffic rather than synthetic CICIDS2026 benchmarks.

@@ -88,9 +88,9 @@ export default function AdminPerformancePage() {
   const gatewayHealth = telemetryData?.gateway_health || {
     status: 'OPERATIONAL',
     mode: 'Simulation (Local Policy Engine)',
-    uptime_percent: 99.98,
+    uptime_percent: null,
     error_count: 0,
-    ping_latency_ms: 1.2
+    ping_latency_ms: null
   }
 
   // Decision distribution data for Donut Chart

@@ -251,11 +251,13 @@ async def test_login_ai_evaluation_isolation_forest_pipeline():
 
 @pytest.mark.asyncio
 async def test_security_recalculate_no_prior_session():
-    """Verify /api/security/recalculate creates a fallback session and runs ML explanation without crashing on missing active session"""
+    """Verify /api/security/recalculate creates a fallback session for Neon-authenticated user with no prior local session"""
     import httpx
+    from unittest.mock import patch
     from main import app
     from database import db_manager
 
+    await db_manager.initialize()
     test_uid = str(uuid.uuid4())
     test_email = f"recalc-{test_uid[:8]}@zerotrust.com"
 
@@ -267,35 +269,37 @@ async def test_security_recalculate_no_prior_session():
         )
         await conn.commit()
 
-    user_token = create_access_token(user_id=test_uid, email=test_email, role="operator")
-
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # User has NO existing row in user_sessions; recalculate must handle creating session cleanly
-        resp = await client.post(
-            "/api/security/recalculate",
-            headers={"Authorization": f"Bearer {user_token}"},
-            json={"user_id": test_uid}
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "SUCCESS"
-        assert "decision" in data
-        assert "trust_score" in data
-        assert "risk_score" in data
-        assert "user_explanation" in data
-        assert "feature_importance" in data
-        assert len(data["feature_importance"]) > 0
+    with patch(
+        "security.decode_token",
+        return_value={"sub": test_uid, "email": test_email, "role": "operator", "type": "access", "_auth_source": "neon_auth_jwks"},
+    ):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/api/security/recalculate",
+                headers={"Authorization": "Bearer neon-jwks-test-token"},
+                json={"user_id": test_uid}
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "SUCCESS"
+            assert "decision" in data
+            assert "trust_score" in data
+            assert "risk_score" in data
+            assert "user_explanation" in data
+            assert "feature_importance" in data
+            assert len(data["feature_importance"]) > 0
 
 
 @pytest.mark.asyncio
 async def test_auth_refresh_token_rotation():
-    """Verify refresh token rotation returns new tokens and rejects invalid tokens"""
+    """Verify single-use refresh token rotation against a real session and rejection of missing/replayed tokens"""
     import httpx
     from main import app
     from database import db_manager
     from security import create_refresh_token
 
+    await db_manager.initialize()
     test_uid = str(uuid.uuid4())
     test_email = f"refresh-{test_uid[:8]}@zerotrust.com"
 
@@ -305,18 +309,33 @@ async def test_auth_refresh_token_rotation():
                VALUES (%s, %s, %s, 'operator', TRUE, TRUE, NOW())""",
             (test_uid, test_email, hash_password("RefreshPassword123!"))
         )
+        s_res = await conn.execute(
+            """INSERT INTO user_sessions (user_id, session_token, is_active, session_status, trust_score, risk_score, created_at)
+               VALUES (%s, %s, TRUE, 'ACTIVE', 80.0, 20.0, NOW()) RETURNING id""",
+            (test_uid, f"refresh_sess_{test_uid[:8]}")
+        )
+        sid = str((await s_res.fetchone())[0])
         await conn.commit()
 
-    valid_refresh = create_refresh_token(user_id=test_uid, session_id="9999")
+    valid_refresh = create_refresh_token(user_id=test_uid, session_id=sid)
+    missing_sess_refresh = create_refresh_token(user_id=test_uid, session_id="999999")
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # Valid refresh
+        # Valid refresh against active owned session
         res = await client.post("/api/auth/refresh", json={"refresh_token": valid_refresh})
         assert res.status_code == 200
         r_data = res.json()
         assert "access_token" in r_data
         assert "refresh_token" in r_data
+
+        # Replay of old rotated refresh token MUST be rejected
+        replay_res = await client.post("/api/auth/refresh", json={"refresh_token": valid_refresh})
+        assert replay_res.status_code == 401
+
+        # Missing / non-existent session MUST be rejected
+        missing_res = await client.post("/api/auth/refresh", json={"refresh_token": missing_sess_refresh})
+        assert missing_res.status_code == 401
 
         # Invalid token rejection
         bad_res = await client.post("/api/auth/refresh", json={"refresh_token": "invalid.corrupt.token"})
