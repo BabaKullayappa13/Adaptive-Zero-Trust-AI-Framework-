@@ -6,7 +6,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import { Activity, Bell, ChevronRight, ClipboardList, Cloud, LayoutDashboard, LockKeyhole, LogOut, Network, Settings, ShieldCheck, SlidersHorizontal, Sparkles, User as UserIcon } from 'lucide-react'
 import UserProfileModal from './user-profile-modal'
 
-interface NavbarProps { user: { email?: string; role?: string }; onLogout: () => void }
+interface NavbarProps { user?: { name?: string; email?: string; role?: string } | null; onLogout: () => void }
 const links = [
   { href: '/dashboard', label: 'Command Center', icon: LayoutDashboard },
   { href: '/dashboard/continuous-authentication', label: 'Continuous Trust Monitor', icon: LockKeyhole },
@@ -81,12 +81,17 @@ export default function Navbar({ user, onLogout }: NavbarProps) {
             title="Open User Profile"
             className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1.5 text-left transition-colors hover:bg-white/[.06] group"
           >
-            <div className="flex size-9 items-center justify-center rounded-full bg-cyan-300/15 text-xs font-bold text-cyan-200 border border-cyan-500/20 group-hover:border-cyan-400/50">
-              {user?.email?.slice(0, 1).toUpperCase() || 'O'}
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-cyan-300/15 text-xs font-bold text-cyan-200 border border-cyan-500/20 group-hover:border-cyan-400/50">
+              {(user?.name || user?.email)?.slice(0, 1).toUpperCase() || 'U'}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-medium text-slate-200 group-hover:text-cyan-200">{user?.email || 'operator@zerotrust.ai'}</p>
-              <p className="text-[10px] uppercase tracking-widest text-slate-500 flex items-center gap-1">
+              <p className="truncate text-xs font-semibold text-slate-100 group-hover:text-cyan-200">
+                {user?.name || user?.email?.split('@')[0] || 'Loading profile...'}
+              </p>
+              <p className="truncate text-[11px] text-slate-400">
+                {user?.email || 'Authenticating session'}
+              </p>
+              <p className="text-[10px] uppercase tracking-widest text-slate-500 flex items-center gap-1 mt-0.5">
                 Security Profile <ChevronRight className="size-2.5 opacity-60" />
               </p>
             </div>
@@ -115,7 +120,7 @@ export default function Navbar({ user, onLogout }: NavbarProps) {
             onClick={() => setProfileOpen(true)}
             className="flex size-8 items-center justify-center rounded-full bg-cyan-300/15 text-xs font-bold text-cyan-200"
           >
-            {user?.email?.slice(0, 1).toUpperCase() || 'O'}
+            {(user?.name || user?.email)?.slice(0, 1).toUpperCase() || 'U'}
           </button>
           <button type="button" aria-label="Log out" onClick={logout} className="rounded-lg p-2 text-slate-400 hover:bg-rose-400/10 hover:text-rose-300">
             <LogOut className="size-4" />
@@ -136,6 +141,7 @@ export default function Navbar({ user, onLogout }: NavbarProps) {
       <UserProfileModal
         isOpen={profileOpen}
         onClose={() => setProfileOpen(false)}
+        userName={user?.name}
         userEmail={user?.email}
         onLogout={logout}
       />

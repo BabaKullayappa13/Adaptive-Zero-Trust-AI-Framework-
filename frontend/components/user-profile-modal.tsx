@@ -7,11 +7,13 @@ import {
   Fingerprint, Trash2, Plus
 } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/lib/api'
+import { useAuthStore } from '@/lib/auth-store'
 import { formatTimestampIST } from '@/lib/date-utils'
 
 interface UserProfileModalProps {
   isOpen: boolean
   onClose: () => void
+  userName?: string
   userEmail?: string
   onLogout: () => void
 }
@@ -25,9 +27,11 @@ type TabType =
   | 'activity-history'
   | 'policy-activity'
 
-export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout }: UserProfileModalProps) {
+export default function UserProfileModal({ isOpen, onClose, userName, userEmail, onLogout }: UserProfileModalProps) {
+  const { user: storeUser, updateUserProfileLocal } = useAuthStore()
   const [activeTab, setActiveTab] = useState<TabType>('profile-info')
   const [loading, setLoading] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
   const [profileData, setProfileData] = useState<any>(null)
   const [sessions, setSessions] = useState<any[]>([])
   const [devices, setDevices] = useState<any[]>([])
@@ -36,6 +40,9 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
   const [editName, setEditName] = useState('')
   const [updateMsg, setUpdateMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [inactivityThreshold, setInactivityThreshold] = useState<number>(600)
+
+  const resolvedName = profileData?.name || userName || storeUser?.name || ''
+  const resolvedEmail = profileData?.email || userEmail || storeUser?.email || ''
 
   useEffect(() => {
     if (isOpen) {
@@ -57,17 +64,29 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
 
   const loadProfile = async () => {
     setLoading(true)
+    setProfileError(null)
     try {
       const res = await apiClient.getUserProfile()
       if (res.data) {
         setProfileData(res.data)
-        setEditName(res.data.name || '')
+        setEditName(res.data.name || userName || storeUser?.name || '')
+        if (res.data.name || res.data.email) {
+          updateUserProfileLocal({
+            ...(res.data.name ? { name: res.data.name } : {}),
+            ...(res.data.email ? { email: res.data.email } : {}),
+            ...(res.data.role ? { role: res.data.role } : {}),
+          })
+        }
         if (res.data.current_session?.inactivity_threshold_seconds) {
           setInactivityThreshold(res.data.current_session.inactivity_threshold_seconds)
         }
       }
     } catch (err) {
       console.error('Failed to load profile:', err)
+      setProfileError(getApiErrorMessage(err, 'Unable to load latest security profile from backend.'))
+      if (!editName && (userName || storeUser?.name)) {
+        setEditName(userName || storeUser?.name || '')
+      }
     } finally {
       setLoading(false)
     }
@@ -110,6 +129,7 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
     setLoading(true)
     try {
       await apiClient.updateUserProfile(editName)
+      updateUserProfileLocal({ name: editName.trim() })
       setUpdateMsg({ type: 'success', text: 'Profile name successfully updated. Auditable security event logged.' })
       await loadProfile()
     } catch (err) {
@@ -160,13 +180,13 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
         <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/60 px-6 py-4">
           <div className="flex items-center gap-3">
             <div className="flex size-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-400 font-bold text-sm border border-cyan-500/30">
-              {profileData?.name ? profileData.name.charAt(0).toUpperCase() : (userEmail ? userEmail.charAt(0).toUpperCase() : 'U')}
+              {(resolvedName || resolvedEmail) ? (resolvedName || resolvedEmail).charAt(0).toUpperCase() : 'U'}
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-100">
-                {profileData?.name || 'Authenticated Operator'}
+                {resolvedName || (loading ? 'Loading profile...' : 'Authenticated User')}
               </h2>
-              <p className="text-xs text-slate-400">{profileData?.email || userEmail || 'operator@zerotrust.ai'}</p>
+              <p className="text-xs text-slate-400">{resolvedEmail || (loading ? 'Loading email...' : 'Unavailable')}</p>
             </div>
           </div>
           <button
@@ -217,6 +237,19 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
 
           {/* Right Content Area */}
           <div className="flex-1 overflow-y-auto p-6 bg-slate-950/50">
+            {profileError && (
+              <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                <span>{profileError}</span>
+                <button
+                  type="button"
+                  onClick={() => void loadProfile()}
+                  className="rounded-lg border border-amber-400/30 bg-amber-400/15 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/25"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
             {updateMsg && (
               <div className={`mb-4 flex items-center gap-2 rounded-xl p-3 text-xs ${
                 updateMsg.type === 'success' ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300' : 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
@@ -241,12 +274,12 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-500">Full Name</span>
-                    <p className="text-sm font-medium text-slate-200">{profileData?.name || 'Operator'}</p>
+                    <span className="text-[10px] uppercase tracking-wider text-slate-500">Username / Full Name</span>
+                    <p className="text-sm font-medium text-slate-200">{resolvedName || (loading ? 'Loading...' : 'Unavailable')}</p>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
                     <span className="text-[10px] uppercase tracking-wider text-slate-500">Email Address</span>
-                    <p className="text-sm font-medium text-slate-200 truncate">{profileData?.email || userEmail}</p>
+                    <p className="text-sm font-medium text-slate-200 truncate">{resolvedEmail || (loading ? 'Loading...' : 'Unavailable')}</p>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
                     <span className="text-[10px] uppercase tracking-wider text-slate-500">Account Status</span>
@@ -331,7 +364,7 @@ export default function UserProfileModal({ isOpen, onClose, userEmail, onLogout 
                     <label className="block text-xs font-medium text-slate-300 mb-1.5">Email (Read Only)</label>
                     <input
                       type="email"
-                      value={profileData?.email || userEmail || ''}
+                      value={resolvedEmail}
                       disabled
                       className="w-full rounded-xl border border-slate-800 bg-slate-900/40 px-3.5 py-2.5 text-xs text-slate-500 cursor-not-allowed"
                     />

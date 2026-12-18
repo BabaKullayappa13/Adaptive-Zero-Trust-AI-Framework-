@@ -510,12 +510,12 @@ export default function DashboardPage() {
               <div className="rounded-xl border border-cyan-400/20 bg-cyan-400/[0.03] p-4 space-y-2">
                 <span className="font-bold text-cyan-200">1. Network Intrusion Model (CICIDS2026 Benchmark)</span>
                 <p className="text-slate-400 leading-5">
-                  Trained on labeled CICIDS2026 network traffic splits ({behavioralAccuracy.network_security_evaluation?.sample_size || 900} test flows).
+                  Trained on labeled CICIDS2026 network traffic splits ({behavioralAccuracy.network_security_evaluation?.sample_size ?? 'N/A'} test flows).
                 </p>
                 <div className="grid grid-cols-3 gap-2 font-mono text-[11px] pt-1">
-                  <div>Acc: <strong className="text-emerald-300">{behavioralAccuracy.network_security_evaluation?.accuracy || 100}%</strong></div>
-                  <div>Prec: <strong className="text-emerald-300">{behavioralAccuracy.network_security_evaluation?.precision || 100}%</strong></div>
-                  <div>F1: <strong className="text-emerald-300">{behavioralAccuracy.network_security_evaluation?.f1_score || 100}%</strong></div>
+                  <div>Acc: <strong className="text-emerald-300">{behavioralAccuracy.network_security_evaluation?.accuracy ?? 'N/A'}%</strong></div>
+                  <div>Prec: <strong className="text-emerald-300">{behavioralAccuracy.network_security_evaluation?.precision ?? 'N/A'}%</strong></div>
+                  <div>F1: <strong className="text-emerald-300">{behavioralAccuracy.network_security_evaluation?.f1_score ?? 'N/A'}%</strong></div>
                 </div>
               </div>
 

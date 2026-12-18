@@ -17,16 +17,21 @@ export function getApiErrorMessage(error: unknown, fallback = 'The security serv
   return fallback
 }
 
+const RAW_PUBLIC_API_URL = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '')
+const IS_LOCAL_API_URL = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(RAW_PUBLIC_API_URL)
+// In browser on local dev/staging, use same-origin relative /api/* so Next.js rewrites handle localhost/127.0.0.1 & HttpOnly cookies seamlessly
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || ''
+  typeof window !== 'undefined' && IS_LOCAL_API_URL
+    ? ''
+    : RAW_PUBLIC_API_URL
 
 class APIClient {
   private client: AxiosInstance
 
   constructor() {
     this.client = axios.create({
-      baseURL: API_BASE_URL.replace(/\/$/, ''),
-      timeout: 20000,
+      baseURL: API_BASE_URL,
+      timeout: 30000,
       withCredentials: true,
       headers: {
         'Content-Type': 'application/json',
@@ -426,7 +431,10 @@ class APIClient {
   }
 
   async getPolicyDetails(policyId: string | number) {
-    return this.client.get('/api/policies/active')
+    const res = await this.client.get('/api/policies/active')
+    const list = Array.isArray(res.data) ? res.data : res.data?.policies ?? []
+    const matched = list.find((p: any) => String(p.policy_id ?? p.id) === String(policyId))
+    return { ...res, data: matched || res.data }
   }
 
   async createPolicy(name: string, description: string, policyType: string = 'adaptive_mfa', priority: number = 10) {

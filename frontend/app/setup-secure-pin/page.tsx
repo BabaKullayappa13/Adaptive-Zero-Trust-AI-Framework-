@@ -22,6 +22,8 @@ function SetupSecurePinContent() {
   const [pinWarning, setPinWarning] = useState('')
 
   useEffect(() => {
+    setPin('')
+    setConfirmPin('')
     if (initialEmail) setEmail(initialEmail)
   }, [initialEmail])
 
@@ -57,8 +59,8 @@ function SetupSecurePinContent() {
       return
     }
 
-    if (pin.length < 4 || pin.length > 8) {
-      setLocalError('Secure PIN must be between 4 and 8 numeric digits (recommended: 6 digits).')
+    if (pin.length !== 6 || !/^\d{6}$/.test(pin)) {
+      setLocalError('Secure PIN must be exactly 6 numeric digits.')
       return
     }
 
@@ -192,10 +194,15 @@ function SetupSecurePinContent() {
                 </div>
                 <input
                   type={showPin ? 'text' : 'password'}
-                  maxLength={8}
+                  name="new-secure-pin"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  autoComplete="one-time-code"
+                  data-lpignore="true"
+                  maxLength={6}
                   value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="••••••"
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Enter 6-digit PIN"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                 />
@@ -207,10 +214,15 @@ function SetupSecurePinContent() {
                 </label>
                 <input
                   type={showPin ? 'text' : 'password'}
-                  maxLength={8}
+                  name="confirm-secure-pin"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  autoComplete="one-time-code"
+                  data-lpignore="true"
+                  maxLength={6}
                   value={confirmPin}
-                  onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="••••••"
+                  onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="Confirm 6-digit PIN"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                 />
@@ -218,7 +230,7 @@ function SetupSecurePinContent() {
 
               <button
                 type="submit"
-                disabled={isLoading || !pin || pin.length < 4 || pin !== confirmPin}
+                disabled={isLoading || pin.length !== 6 || pin !== confirmPin}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isLoading ? (

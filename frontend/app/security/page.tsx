@@ -51,8 +51,8 @@ export default function SecurityPage() {
       return
     }
 
-    if (newPin.length < 4 || newPin.length > 8) {
-      setModalError('New PIN must be between 4 and 8 numeric digits.')
+    if (newPin.length !== 6 || !/^\d{6}$/.test(newPin)) {
+      setModalError('New PIN must be exactly 6 numeric digits.')
       return
     }
 
@@ -234,9 +234,10 @@ export default function SecurityPage() {
                 </label>
                 <input
                   type="password"
+                  autoComplete="current-password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  placeholder="????????????"
+                  placeholder="••••••••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
                 />
@@ -258,10 +259,12 @@ export default function SecurityPage() {
                 </div>
                 <input
                   type={showPin ? 'text' : 'password'}
-                  maxLength={8}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
                   value={newPin}
-                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="??????"
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800 px-3 py-2 text-center text-lg font-mono text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
                 />
@@ -273,10 +276,12 @@ export default function SecurityPage() {
                 </label>
                 <input
                   type={showPin ? 'text' : 'password'}
-                  maxLength={8}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
                   value={confirmNewPin}
-                  onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, ''))}
-                  placeholder="??????"
+                  onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800 px-3 py-2 text-center text-lg font-mono text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
                 />
@@ -292,7 +297,7 @@ export default function SecurityPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={modalLoading || !currentPassword || !newPin || newPin !== confirmNewPin}
+                  disabled={modalLoading || !currentPassword || newPin.length !== 6 || newPin !== confirmNewPin}
                   className="flex items-center gap-2 rounded-xl bg-cyan-400 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-300 disabled:opacity-50"
                 >
                   {modalLoading ? <RefreshCw className="size-3.5 animate-spin" /> : null}

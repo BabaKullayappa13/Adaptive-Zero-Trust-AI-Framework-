@@ -9,7 +9,7 @@ import {
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
 
 const TIME_RANGES = [
@@ -23,6 +23,7 @@ const TIME_RANGES = [
 export default function AdminAuditPage() {
   const [logs, setLogs] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
+  const [fetchError, setFetchError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [timeRange, setTimeRange] = useState('all')
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc')
@@ -32,11 +33,12 @@ export default function AdminAuditPage() {
 
   const fetchLogs = useCallback(async () => {
     setLoading(true)
+    setFetchError(null)
     try {
       const res = await apiClient.getAuditLogs(undefined, 250, timeRange, sortOrder)
       setLogs(res.data || [])
     } catch (err) {
-      console.warn('Failed to load audit logs:', err)
+      setFetchError(getApiErrorMessage(err, 'Failed to load audit logs.'))
     } finally {
       setLoading(false)
     }
@@ -123,6 +125,19 @@ export default function AdminAuditPage() {
                 </button>
               </div>
             </AdminHeader>
+
+            {fetchError && (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+                <span>{fetchError}</span>
+                <button
+                  type="button"
+                  onClick={() => void fetchLogs()}
+                  className="rounded-lg border border-rose-400/40 px-3 py-1 font-semibold hover:bg-rose-500/20"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
 
             {/* Time Filter & Quick Status Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-4">

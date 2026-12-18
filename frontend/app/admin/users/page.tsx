@@ -20,7 +20,7 @@ import {
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
 
 interface UserItem {
@@ -58,9 +58,10 @@ export default function AdminUsersPage() {
     setLoading(true)
     try {
       const res = await apiClient.getAdminUsers()
-      setUsers(res.data || [])
+      setUsers(Array.isArray(res.data) ? res.data : [])
     } catch (err) {
       console.warn('Failed to load users:', err)
+      showFeedback('error', getApiErrorMessage(err, 'Failed to retrieve registered users directory.'))
     } finally {
       setLoading(false)
     }
@@ -164,9 +165,9 @@ export default function AdminUsersPage() {
   }
 
   const filteredUsers = users.filter((u) =>
-    u.email.toLowerCase().includes(search.toLowerCase()) ||
-    u.name.toLowerCase().includes(search.toLowerCase()) ||
-    u.role.toLowerCase().includes(search.toLowerCase())
+    String(u.email || '').toLowerCase().includes(search.toLowerCase()) ||
+    String(u.name || '').toLowerCase().includes(search.toLowerCase()) ||
+    String(u.role || '').toLowerCase().includes(search.toLowerCase())
   )
 
   return (

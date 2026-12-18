@@ -91,6 +91,7 @@ interface AuthState {
   logout: () => Promise<void>
   loadUser: () => Promise<void>
   setSessionId: (id: number | null) => void
+  updateUserProfileLocal: (patch: Partial<User>) => void
 }
 
 const TOKEN_KEY = 'azt_access_token'
@@ -131,6 +132,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       localStorage.setItem(SESSION_KEY, String(id))
     }
     set({ sessionId: id })
+  },
+
+  updateUserProfileLocal: (patch: Partial<User>) => {
+    const current = get().user
+    if (!current) return
+    const updated = { ...current, ...patch }
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(USER_KEY, JSON.stringify(updated))
+    }
+    set({ user: updated })
   },
 
   register: async (email: string, password: string, name?: string, secretPin?: string) => {

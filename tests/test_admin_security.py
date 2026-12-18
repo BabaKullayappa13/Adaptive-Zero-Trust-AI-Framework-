@@ -374,3 +374,80 @@ async def test_last_admin_deletion_protection():
                 assert del_res.status_code == 400
                 assert "last administrator" in del_res.json()["detail"].lower()
 
+
+@pytest.mark.asyncio
+async def test_auth_me_returns_role_and_name_for_admin():
+    """Verify /api/auth/me returns role, name, and email for admin session"""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        login_res = await client.post("/api/admin/login", json={"key": DEV_ADMIN_KEY})
+        assert login_res.status_code == 200
+        admin_token = login_res.json()["access_token"]
+        me_res = await client.get("/api/auth/me", headers={"Authorization": f"Bearer {admin_token}"})
+        assert me_res.status_code == 200
+        body = me_res.json()
+        assert body["role"] == "admin"
+        assert "name" in body and body["name"]
+        assert "email" in body and body["email"]
+
+
+@pytest.mark.asyncio
+async def test_create_policy_boolean_and_cleanup():
+    """Verify POST /api/policies succeeds on PostgreSQL/SQLite with boolean enabled=TRUE"""
+    policy_name = f"Test Regression Policy {uuid.uuid4().hex[:8]}"
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        login_res = await client.post("/api/admin/login", json={"key": DEV_ADMIN_KEY})
+        assert login_res.status_code == 200
+        admin_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+        try:
+            res = await client.post(
+                "/api/policies",
+                json={
+                    "name": policy_name,
+                    "description": "Regression test policy for PostgreSQL boolean enabled",
+                    "policy_type": "ADAPTIVE_ACCESS",
+                    "priority": 10,
+                },
+                headers=admin_headers,
+            )
+            assert res.status_code == 200
+            assert res.json().get("status") == "SUCCESS"
+        finally:
+            async with db_manager.get_connection() as conn:
+                await conn.execute("DELETE FROM trust_policies WHERE name = %s", (policy_name,))
+                await conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_security_recalculate_as_admin():
+    """Verify POST /api/security/recalculate succeeds for admin without UUID FK failure"""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        login_res = await client.post("/api/admin/login", json={"key": DEV_ADMIN_KEY})
+        assert login_res.status_code == 200
+        admin_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+        res = await client.post("/api/security/recalculate", json={}, headers=admin_headers)
+        assert res.status_code == 200
+        body = res.json()
+        assert "trust_score" in body
+        assert "risk_score" in body
+        assert "feature_contributions" in body
+
+
+def test_frontend_pin_empty_and_signin_button_white_hover():
+    """Verify Secure PIN page starts empty with 6-digit validation and Sign In button stays white"""
+    repo_root = Path(__file__).resolve().parent.parent
+    pin_source = (repo_root / "frontend" / "app" / "setup-secure-pin" / "page.tsx").read_text(encoding="utf-8")
+    css_source = (repo_root / "frontend" / "app" / "globals.css").read_text(encoding="utf-8")
+
+    assert "useState('')" in pin_source
+    assert "maxLength={6}" in pin_source
+    assert "autoComplete=\"one-time-code\"" in pin_source
+    assert "setPin('')" in pin_source
+    assert "setConfirmPin('')" in pin_source
+    assert ".button-signin" in css_source
+    assert ".button-signin:hover" in css_source
+    assert "background: #ffffff" in css_source
+
+

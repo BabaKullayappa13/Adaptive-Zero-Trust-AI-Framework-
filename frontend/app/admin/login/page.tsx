@@ -21,7 +21,7 @@ export default function AdminLoginPage() {
     setError('')
     setLoading(true)
     const controller = new AbortController()
-    const timeout = window.setTimeout(() => controller.abort(), 10000)
+    const timeout = window.setTimeout(() => controller.abort(), 25000)
     try {
       const response = await fetch('/api/admin/login', {
         method: 'POST',

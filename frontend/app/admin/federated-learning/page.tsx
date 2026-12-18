@@ -5,20 +5,25 @@ import Link from 'next/link'
 import { ArrowLeft, Cpu, Database, Network, Play, RefreshCw, Server, ShieldCheck } from 'lucide-react'
 import AdminHeader from '@/components/admin/admin-header'
 import AdminSessionGuard from '@/components/admin-session-guard'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
+import { formatTimestampIST } from '@/lib/date-utils'
 
 export default function AdminFederatedLearningPage() {
   const [history, setHistory] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [training, setTraining] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
 
   const fetchData = useCallback(async () => {
     setLoading(true)
+    setError(null)
     try {
       const res = await apiClient.getFederatedHistory(15)
-      setHistory(res.data)
+      setHistory(Array.isArray(res.data) ? res.data : [])
     } catch (err) {
       console.warn('Failed to load FL history:', err)
+      setError(getApiErrorMessage(err, 'Failed to load federated learning rounds.'))
     } finally {
       setLoading(false)
     }
@@ -29,12 +34,21 @@ export default function AdminFederatedLearningPage() {
   }, [fetchData])
 
   const handleRunRound = async () => {
+    if (training) return
     setTraining(true)
+    setError(null)
+    setSuccess(null)
     try {
-      await apiClient.triggerFederatedRound()
+      const res = await apiClient.triggerFederatedRound()
+      if (res.data?.status === 'insufficient_training_data') {
+        setError(res.data?.message || 'Insufficient federated training partitions available.')
+      } else {
+        setSuccess(`Simulation round ${res.data?.round_number ? `#${res.data.round_number} ` : ''}completed.`)
+      }
       await fetchData()
     } catch (err) {
       console.error(err)
+      setError(getApiErrorMessage(err, 'Failed to trigger federated simulation round.'))
     } finally {
       setTraining(false)
     }
@@ -75,6 +89,17 @@ export default function AdminFederatedLearningPage() {
             </AdminHeader>
           </div>
 
+          {error && (
+            <div role="alert" className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {error}
+            </div>
+          )}
+          {success && (
+            <div role="status" className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+              {success}
+            </div>
+          )}
+
           <section className="soc-panel overflow-hidden">
             <div className="border-b border-white/10 p-5">
               <h3 className="text-base font-semibold text-white">Simulation Rounds Log</h3>
@@ -93,19 +118,23 @@ export default function AdminFederatedLearningPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[.06]">
-                  {history.map((r) => (
-                    <tr key={r.round_id} className="hover:bg-white/[.02]">
-                      <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">Round #{r.round_number}</td>
-                      <td className="px-5 py-3.5 font-mono text-slate-200">{r.model_version}</td>
-                      <td className="px-5 py-3.5 font-mono text-emerald-300">{(r.global_accuracy * 100).toFixed(2)}%</td>
-                      <td className="px-5 py-3.5 font-mono text-slate-400">{r.global_loss.toFixed(4)}</td>
-                      <td className="px-5 py-3.5 text-slate-300">{r.total_participants || 3} Nodes</td>
+                  {history.map((r, idx) => (
+                    <tr key={r.round_id ?? idx} className="hover:bg-white/[.02]">
+                      <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">Round #{r.round_number ?? idx + 1}</td>
+                      <td className="px-5 py-3.5 font-mono text-slate-200">{r.model_version || 'N/A'}</td>
+                      <td className="px-5 py-3.5 font-mono text-emerald-300">
+                        {typeof r.global_accuracy === 'number' ? `${(r.global_accuracy * 100).toFixed(2)}%` : 'N/A'}
+                      </td>
+                      <td className="px-5 py-3.5 font-mono text-slate-400">
+                        {typeof r.global_loss === 'number' ? r.global_loss.toFixed(4) : 'N/A'}
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-300">{r.total_participants || 0} Nodes</td>
                       <td className="px-5 py-3.5">
                         <span className="rounded-full bg-emerald-400/10 px-2 py-0.5 font-semibold text-emerald-300">
-                          {r.status.toUpperCase()}
+                          {String(r.status || 'UNKNOWN').toUpperCase()}
                         </span>
                       </td>
-                      <td className="px-5 py-3.5 font-mono text-slate-400">{new Date(r.created_at).toLocaleString()}</td>
+                      <td className="px-5 py-3.5 font-mono text-slate-400">{formatTimestampIST(r.created_at)}</td>
                     </tr>
                   ))}
                 </tbody>

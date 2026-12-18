@@ -5,16 +5,18 @@ import { Activity, RefreshCw, ShieldAlert, ShieldCheck, KeyRound, Radio } from '
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
 
 export default function AdminSecurityPage() {
   const [sessions, setSessions] = useState<any[]>([])
   const [authStats, setAuthStats] = useState<any>(null)
   const [loading, setLoading] = useState(false)
+  const [fetchError, setFetchError] = useState<string | null>(null)
 
   const fetchData = useCallback(async () => {
     setLoading(true)
+    setFetchError(null)
     try {
       const [sessRes, statsRes] = await Promise.all([
         apiClient.getAdminSessions(),
@@ -23,7 +25,7 @@ export default function AdminSecurityPage() {
       setSessions(sessRes.data || [])
       setAuthStats(statsRes.data || null)
     } catch (err) {
-      console.warn('Failed to load admin security data:', err)
+      setFetchError(getApiErrorMessage(err, 'Failed to load live security posture telemetry.'))
     } finally {
       setLoading(false)
     }
@@ -43,18 +45,32 @@ export default function AdminSecurityPage() {
             <AdminHeader
               title="Live Threat Feed & Security Posture"
               eyebrow="Security Operations Center"
-              description="Live Zero Trust session inventory, real-time risk scores, and Secret PIN step-up enforcement."
+              description="Live Zero Trust session inventory, real-time risk scores, and step-up MFA enforcement."
               icon={ShieldAlert}
             >
               <button
+                type="button"
                 onClick={() => void fetchData()}
                 disabled={loading}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-4 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 transition"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-4 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 transition disabled:opacity-50"
               >
                 <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
                 Refresh Telemetry
               </button>
             </AdminHeader>
+
+            {fetchError && (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-200">
+                <span>{fetchError}</span>
+                <button
+                  type="button"
+                  onClick={() => void fetchData()}
+                  className="rounded-lg border border-rose-400/40 px-3 py-1 font-semibold hover:bg-rose-500/20"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
 
             {/* Stats Bar */}
             <section className="grid gap-4 sm:grid-cols-4">

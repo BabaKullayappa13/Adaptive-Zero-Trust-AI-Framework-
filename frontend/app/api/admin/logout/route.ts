@@ -37,10 +37,12 @@ export async function POST(request: Request) {
     }
   }
 
-  const isProd = process.env.NODE_ENV === 'production'
+  const forwardedProto = request.headers.get('x-forwarded-proto') || ''
+  const isHttps = forwardedProto.split(',')[0].trim() === 'https' || request.url.startsWith('https://')
+  const useSecureCookie = process.env.NODE_ENV === 'production' && isHttps
   const response = NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } })
-  response.cookies.set('admin_session', '', { httpOnly: true, secure: isProd, sameSite: 'lax', path: '/', maxAge: 0 })
-  response.cookies.set('admin_jwt', '', { httpOnly: true, secure: isProd, sameSite: 'lax', path: '/', maxAge: 0 })
-  response.cookies.set('admin_token', '', { httpOnly: false, secure: isProd, sameSite: 'lax', path: '/', maxAge: 0 })
+  response.cookies.set('admin_session', '', { httpOnly: true, secure: useSecureCookie, sameSite: 'lax', path: '/', maxAge: 0 })
+  response.cookies.set('admin_jwt', '', { httpOnly: true, secure: useSecureCookie, sameSite: 'lax', path: '/', maxAge: 0 })
+  response.cookies.set('admin_token', '', { httpOnly: false, secure: useSecureCookie, sameSite: 'lax', path: '/', maxAge: 0 })
   return response
 }

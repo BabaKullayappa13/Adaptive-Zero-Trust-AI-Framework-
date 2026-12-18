@@ -433,6 +433,9 @@ export default function LoginPage() {
                     </div>
                     <input
                       type={showPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      data-lpignore="true"
                       maxLength={8}
                       value={secretPin}
                       onChange={(e) => setSecretPin(e.target.value.replace(/\D/g, ''))}

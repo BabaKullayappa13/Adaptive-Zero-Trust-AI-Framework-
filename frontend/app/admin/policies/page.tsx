@@ -6,7 +6,7 @@ import { ArrowLeft, CheckCircle2, LockKeyhole, Plus, RefreshCw, Settings2, Shiel
 import AdminHeader from '@/components/admin/admin-header'
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 
 export default function AdminPoliciesPage() {
   const [policies, setPolicies] = useState<any[]>([])
@@ -16,14 +16,16 @@ export default function AdminPoliciesPage() {
   const [description, setDescription] = useState('')
   const [priority, setPriority] = useState(10)
   const [creating, setCreating] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
   const fetchPolicies = useCallback(async () => {
     setLoading(true)
     try {
       const res = await apiClient.getActivePolicies()
-      setPolicies(res.data)
+      setPolicies(Array.isArray(res.data) ? res.data : [])
     } catch (err) {
       console.warn('Failed to load policies:', err)
+      setFeedback({ type: 'error', text: getApiErrorMessage(err, 'Unable to load Zero Trust policies.') })
     } finally {
       setLoading(false)
     }
@@ -35,17 +37,20 @@ export default function AdminPoliciesPage() {
 
   const handleCreatePolicy = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!policyName) return
+    if (!policyName.trim() || creating) return
 
     setCreating(true)
+    setFeedback(null)
     try {
-      await apiClient.createPolicy(policyName, description, 'adaptive_mfa', Number(priority))
+      await apiClient.createPolicy(policyName.trim(), description.trim(), 'adaptive_mfa', Number(priority))
       setShowModal(false)
       setPolicyName('')
       setDescription('')
+      setFeedback({ type: 'success', text: 'Zero Trust policy created successfully.' })
       await fetchPolicies()
     } catch (err) {
       console.error(err)
+      setFeedback({ type: 'error', text: getApiErrorMessage(err, 'Failed to create Zero Trust policy.') })
     } finally {
       setCreating(false)
     }
@@ -81,9 +86,22 @@ export default function AdminPoliciesPage() {
               </button>
             </AdminHeader>
 
+          {feedback && (
+            <div
+              role={feedback.type === 'error' ? 'alert' : 'status'}
+              className={`rounded-xl border p-3.5 text-xs ${
+                feedback.type === 'success'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
           <section className="space-y-4">
             {policies.map((p) => (
-              <article key={p.policy_id} className="soc-panel p-6">
+              <article key={p.policy_id ?? p.id} className="soc-panel p-6">
                 <div className="flex items-center justify-between border-b border-white/10 pb-4">
                   <div>
                     <div className="flex items-center gap-3">
@@ -110,7 +128,7 @@ export default function AdminPoliciesPage() {
                       <div className="flex items-center gap-2">
                         <span className="text-slate-400">Condition: {r.condition_type}</span>
                         <span className="rounded bg-cyan-400/10 px-2 py-0.5 font-mono text-[11px] font-bold text-cyan-300">
-                          {r.action.toUpperCase()}
+                          {String(r.action || 'ALLOW').toUpperCase()}
                         </span>
                       </div>
                     </div>

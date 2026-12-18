@@ -63,6 +63,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .metric-tile { display: flex; flex-direction: column; gap: .35rem; border: 1px solid var(--border); border-radius: .9rem; background: rgba(5,14,27,.38); padding: .85rem; font-size: .72rem; color: var(--muted); }
 .metric-tile strong { color: var(--foreground); font-size: .8rem; font-weight: 650; }
 .icon-box { display: flex; width: 2.75rem; height: 2.75rem; align-items: center; justify-content: center; border: 1px solid rgba(99,213,244,.25); border-radius: .85rem; background: rgba(99,213,244,.09); color: var(--primary); }
-.button-primary, .button-secondary { display: inline-flex; align-items: center; justify-content: center; gap: .55rem; border-radius: .8rem; padding: .78rem 1rem; font-size: .875rem; font-weight: 650; }
+.button-primary, .button-secondary, .button-signin { display: inline-flex; align-items: center; justify-content: center; gap: .55rem; border-radius: .8rem; padding: .78rem 1rem; font-size: .875rem; font-weight: 650; }
 .button-primary { background: var(--primary); color: #051018; }
 .button-secondary { border: 1px solid var(--border); color: var(--foreground); background: rgba(255,255,255,.02); }
+.button-signin, .button-signin:hover, .button-signin:focus, .button-signin:focus-visible, .button-signin:active { background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; }
+.button-signin:focus-visible { outline: 2px solid #94a3b8; outline-offset: 2px; }

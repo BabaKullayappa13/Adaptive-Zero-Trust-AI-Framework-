@@ -13,8 +13,12 @@ import { useContinuousAuth } from '@/components/continuous-auth-provider'
 import { apiClient } from '@/lib/api'
 
 export default function UserXAIPage() {
-  const { user, logout } = useAuthStore()
+  const { user, logout, loadUser } = useAuthStore()
   const { trustScore, riskScore } = useContinuousAuth()
+
+  useEffect(() => {
+    void loadUser()
+  }, [loadUser])
 
   const [currentExplanation, setCurrentExplanation] = useState<any>(null)
   const [history, setHistory] = useState<any[]>([])
@@ -92,7 +96,7 @@ export default function UserXAIPage() {
 
   return (
     <div className="soc-shell text-slate-100">
-      <Navbar user={user || { email: 'operator@zerotrust.ai' }} onLogout={logout} />
+      <Navbar user={user} onLogout={logout} />
 
       <main className="mx-auto flex max-w-[1480px] flex-col gap-6 px-4 py-6 pb-24 sm:px-6 lg:ml-72 lg:px-12 lg:py-10">
         <header className="mb-2 flex flex-col gap-4 border-b border-white/10 pb-6 sm:flex-row sm:items-end sm:justify-between">

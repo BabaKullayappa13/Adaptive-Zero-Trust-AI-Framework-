@@ -8,7 +8,8 @@ import Navbar from '@/components/navbar'
 import { Eye } from 'lucide-react'
 
 type Policy = {
-  id: number
+  id?: number
+  policy_id?: number
   name: string
   description?: string
   enabled?: boolean
@@ -69,8 +70,10 @@ export default function PoliciesPage() {
 
           {!loading && !error && policies.length > 0 && (
             <div className="space-y-4">
-              {policies.map((policy) => (
-                <div key={policy.id} className="card border border-border">
+              {policies.map((policy) => {
+                const pid = policy.policy_id ?? policy.id
+                return (
+                <div key={pid} className="card border border-border">
                   <div className="flex items-start justify-between gap-4">
                     <div className="space-y-2">
                       <div className="flex items-center gap-3">
@@ -84,13 +87,14 @@ export default function PoliciesPage() {
                       type="button"
                       aria-label={`View ${policy.name}`}
                       className="rounded-lg p-2 text-muted-foreground transition hover:bg-muted hover:text-foreground"
-                      onClick={() => router.push(`/policies/${policy.id}`)}
+                      onClick={() => router.push(`/policies/${pid}`)}
                     >
                       <Eye size={18} />
                     </button>
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>

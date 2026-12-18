@@ -64,6 +64,10 @@ const nextConfig = {
           source: "/api/:path((?!neon-auth(?:/|$)).*)",
           destination: `${backendApiUrl}/api/:path*`,
         },
+        {
+          source: "/openapi.json",
+          destination: `${backendApiUrl}/openapi.json`,
+        },
       ],
     }
   },

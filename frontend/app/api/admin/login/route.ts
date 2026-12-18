@@ -70,14 +70,31 @@ export async function POST(request: Request) {
   let adminToken: string | null = null
   let backendErrorDetail = ''
 
-  // 1. Authoritative Backend Authentication via FastAPI
+  // 1. Authoritative Backend Authentication via FastAPI (try direct URL + IPv4 fallback if localhost stalls)
   try {
-    const backendResp = await fetch(`${backendUrl}/api/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ key: providedKey }),
-      cache: 'no-store',
-    })
+    const candidateUrls = [backendUrl]
+    if (backendUrl.includes('://localhost')) {
+      candidateUrls.push(backendUrl.replace('://localhost', '://127.0.0.1'))
+    }
+    let backendResp: Response | null = null
+    let lastFetchErr: unknown = null
+    for (const targetBase of candidateUrls) {
+      try {
+        backendResp = await fetch(`${targetBase}/api/admin/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ key: providedKey }),
+          cache: 'no-store',
+          signal: AbortSignal.timeout(20000),
+        })
+        break
+      } catch (err) {
+        lastFetchErr = err
+      }
+    }
+    if (!backendResp) {
+      throw lastFetchErr || new Error('Backend admin endpoint unreachable')
+    }
 
     if (backendResp.ok) {
       const data = await backendResp.json().catch(() => null)
@@ -123,7 +140,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ detail: 'Admin session secret is not configured.' }, { status: 503 })
   }
   const value = `${issuedAt}.${sig}`
-  const isProd = process.env.NODE_ENV === 'production'
+  const forwardedProto = request.headers.get('x-forwarded-proto') || ''
+  const isHttps = forwardedProto.split(',')[0].trim() === 'https' || request.url.startsWith('https://')
+  const useSecureCookie = process.env.NODE_ENV === 'production' && isHttps
 
   // Never expose raw admin JWT to browser JavaScript or response JSON
   const response = NextResponse.json(
@@ -133,7 +152,7 @@ export async function POST(request: Request) {
 
   response.cookies.set('admin_session', value, {
     httpOnly: true,
-    secure: isProd,
+    secure: useSecureCookie,
     sameSite: 'lax',
     path: '/',
     maxAge: SESSION_TTL_SECONDS,
@@ -142,7 +161,7 @@ export async function POST(request: Request) {
   if (adminToken) {
     response.cookies.set('admin_jwt', adminToken, {
       httpOnly: true,
-      secure: isProd,
+      secure: useSecureCookie,
       sameSite: 'lax',
       path: '/',
       maxAge: SESSION_TTL_SECONDS,
@@ -152,7 +171,7 @@ export async function POST(request: Request) {
   // Clear any legacy non-HttpOnly admin_token cookie
   response.cookies.set('admin_token', '', {
     httpOnly: false,
-    secure: isProd,
+    secure: useSecureCookie,
     sameSite: 'lax',
     path: '/',
     maxAge: 0,

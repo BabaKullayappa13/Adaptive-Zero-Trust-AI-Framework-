@@ -48,10 +48,16 @@ export default function ContinuousAuthDashboard() {
   const [currentTrustScore, setCurrentTrustScore] = useState(0)
   const [currentRiskScore, setCurrentRiskScore] = useState(0)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [mfaCode, setMfaCode] = useState('')
   const [mfaMessage, setMfaMessage] = useState('')
   const [mfaSubmitting, setMfaSubmitting] = useState(false)
   const user = useAuthStore((state) => state.user)
+  const loadUser = useAuthStore((state) => state.loadUser)
+
+  useEffect(() => {
+    void loadUser()
+  }, [loadUser])
 
   const loadDashboardData = useCallback(async () => {
     if (!user?.id) {
@@ -60,6 +66,7 @@ export default function ContinuousAuthDashboard() {
     }
 
     try {
+      setError(null)
       const response = await apiClient.getContinuousStatus()
       const status = response.data as {
         session?: Session | null
@@ -74,8 +81,8 @@ export default function ContinuousAuthDashboard() {
       setRiskScoreHistory(risk ? [{ score: risk.score, level: risk.level, timestamp: risk.created_at }] : [])
       setSessions(session ? [session] : [])
       setDevices([])
-    } catch (error) {
-      console.error('[v0] Failed to load dashboard data:', error)
+    } catch (err) {
+      setError('Failed to load continuous authentication telemetry. Please verify your session and retry.')
     } finally {
       setLoading(false)
     }
@@ -140,6 +147,22 @@ export default function ContinuousAuthDashboard() {
           <h1 className="text-4xl font-bold mb-2">Continuous Authentication Dashboard</h1>
           <p className="text-muted-foreground">Real-time security monitoring and trust analysis</p>
         </div>
+
+        {error && (
+          <Alert className="mb-6 flex items-center justify-between gap-4 border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-200">
+            <AlertDescription>{error}</AlertDescription>
+            <button
+              type="button"
+              onClick={() => {
+                setLoading(true)
+                void loadDashboardData()
+              }}
+              className="rounded-md border border-current px-3 py-1 text-xs font-medium hover:opacity-80"
+            >
+              Retry
+            </button>
+          </Alert>
+        )}
 
         {currentRiskScore >= 60 && (
           <Card className="mb-8 border-amber-500/40">

@@ -13,8 +13,12 @@ import { apiClient } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
 
 export default function FederatedLearningPage() {
-  const { user, logout } = useAuthStore()
+  const { user, logout, loadUser } = useAuthStore()
   const [history, setHistory] = useState<any[]>([])
+
+  useEffect(() => {
+    void loadUser()
+  }, [loadUser])
   const [models, setModels] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [training, setTraining] = useState(false)
@@ -60,7 +64,7 @@ export default function FederatedLearningPage() {
 
   return (
     <div className="soc-shell text-slate-100">
-      <Navbar user={user || { email: 'operator@zerotrust.ai' }} onLogout={logout} />
+      <Navbar user={user} onLogout={logout} />
 
       <main className="mx-auto flex max-w-[1480px] flex-col gap-6 px-4 py-6 pb-24 sm:px-6 lg:ml-72 lg:px-12 lg:py-10">
         <header className="mb-2 flex flex-col gap-4 border-b border-white/10 pb-6 sm:flex-row sm:items-end sm:justify-between">

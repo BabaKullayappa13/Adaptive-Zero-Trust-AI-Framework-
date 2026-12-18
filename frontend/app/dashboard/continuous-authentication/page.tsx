@@ -9,8 +9,12 @@ import { useContinuousAuth } from '@/components/continuous-auth-provider'
 import { apiClient } from '@/lib/api'
 
 export default function ContinuousAuthenticationPage() {
-  const { user, sessionId, logout } = useAuthStore()
+  const { user, sessionId, logout, loadUser } = useAuthStore()
   const { trustScore, riskScore, confidenceScore, trustLevel, riskLevel, triggerManualCheck } = useContinuousAuth()
+
+  useEffect(() => {
+    void loadUser()
+  }, [loadUser])
 
   const [liveStatus, setLiveStatus] = useState<any>(null)
   const [loading, setLoading] = useState(false)
@@ -63,7 +67,7 @@ export default function ContinuousAuthenticationPage() {
 
   return (
     <div className="soc-shell text-slate-100">
-      <Navbar user={user || { email: 'operator@zerotrust.ai' }} onLogout={logout} />
+      <Navbar user={user} onLogout={logout} />
 
       <main className="mx-auto flex max-w-[1480px] flex-col gap-6 px-4 py-6 pb-24 sm:px-6 lg:ml-72 lg:px-12 lg:py-10">
         <header className="mb-2 flex flex-col gap-4 border-b border-white/10 pb-6 sm:flex-row sm:items-end sm:justify-between">

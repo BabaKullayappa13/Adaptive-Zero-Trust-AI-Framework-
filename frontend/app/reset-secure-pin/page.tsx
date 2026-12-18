@@ -35,8 +35,8 @@ function ResetSecurePinContent() {
       return
     }
 
-    if (newPin.length < 4 || newPin.length > 8) {
-      setLocalError('New PIN must be between 4 and 8 numeric digits.')
+    if (newPin.length !== 6 || !/^\d{6}$/.test(newPin)) {
+      setLocalError('New PIN must be exactly 6 numeric digits.')
       return
     }
 
@@ -162,9 +162,11 @@ function ResetSecurePinContent() {
                 </div>
                 <input
                   type={showPin ? 'text' : 'password'}
-                  maxLength={8}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
                   value={newPin}
-                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
@@ -177,9 +179,11 @@ function ResetSecurePinContent() {
                 </label>
                 <input
                   type={showPin ? 'text' : 'password'}
-                  maxLength={8}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
                   value={confirmNewPin}
-                  onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="••••••"
                   required
                   className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
@@ -188,7 +192,7 @@ function ResetSecurePinContent() {
 
               <button
                 type="submit"
-                disabled={isLoading || !recoveryCode || !newPin || newPin !== confirmNewPin}
+                disabled={isLoading || !recoveryCode || newPin.length !== 6 || newPin !== confirmNewPin}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isLoading ? (

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { LineChart, Line, BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
-import { apiClient } from '@/lib/api'
+import { apiClient, getApiErrorMessage } from '@/lib/api'
 
 const COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6']
 
@@ -11,18 +11,20 @@ export default function ResearchDashboardPage() {
   const [complianceScore, setComplianceScore] = useState<any>(null)
   const [days, setDays] = useState(30)
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const fetchDashboardData = useCallback(async () => {
     try {
       setLoading(true)
+      setError(null)
       const [dashRes, compRes] = await Promise.all([
         apiClient.get(`/research/dashboard/summary?days=${days}`),
         apiClient.get('/research/compliance-score')
       ])
       setDashboardData(dashRes.data)
       setComplianceScore(compRes.data)
-    } catch (error) {
-      console.error('[v0] Failed to fetch dashboard:', error)
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Failed to fetch research analytics dashboard.'))
     } finally {
       setLoading(false)
     }
@@ -31,6 +33,23 @@ export default function ResearchDashboardPage() {
   useEffect(() => {
     void fetchDashboardData()
   }, [fetchDashboardData])
+
+  if (!dashboardData && error) {
+    return (
+      <main className="flex-1 bg-gray-50 p-8">
+        <div role="alert" className="mx-auto max-w-xl rounded-lg border border-red-200 bg-red-50 p-6 text-center text-sm text-red-700">
+          <p className="font-semibold">{error}</p>
+          <button
+            type="button"
+            onClick={() => void fetchDashboardData()}
+            className="mt-4 rounded-md bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
+          >
+            Retry
+          </button>
+        </div>
+      </main>
+    )
+  }
 
   if (!dashboardData) {
     return <main className="flex-1 bg-gray-50 p-8"><div className="text-center text-gray-500">Loading...</div></main>

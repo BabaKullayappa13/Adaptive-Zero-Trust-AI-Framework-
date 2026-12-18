@@ -1897,22 +1897,52 @@ async def get_my_profile(
     conn: DatabaseConnection = Depends(get_db)
 ):
     """Get current authenticated user profile and security configuration"""
-    user_id = current_user["id"]
+    user_id = str(current_user["id"])
+    if user_id == "admin":
+        return {
+            "id": "admin",
+            "email": current_user.get("email") or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+            "name": "System Administrator",
+            "role": "admin",
+            "mfa_enabled": True,
+            "pin_configured": True,
+            "email_verified": True,
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+
     res = await conn.execute(
-        "SELECT id, email, name, mfa_enabled, pin_hash, created_at FROM users WHERE id = %s",
+        """SELECT id, email, name, role, mfa_enabled, pin_hash, secure_pin_configured, email_verified, created_at
+           FROM users WHERE CAST(id AS TEXT) = %s""",
         (user_id,)
     )
     row = await res.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    email = str(row[1])
+    name = str(row[2]).strip() if row[2] else ""
+    if not name or name in ("Operator", "Security Operator"):
+        try:
+            na_res = await conn.execute('SELECT name FROM neon_auth."user" WHERE email = %s LIMIT 1', (email.lower(),))
+            na_row = await na_res.fetchone()
+            if na_row and na_row[0] and str(na_row[0]).strip():
+                name = str(na_row[0]).strip()
+                await conn.execute("UPDATE users SET name = %s WHERE CAST(id AS TEXT) = %s", (name, user_id))
+                await conn.commit()
+        except Exception:
+            pass
+    if not name:
+        name = email.split("@")[0]
+
     return {
         "id": str(row[0]),
-        "email": str(row[1]),
-        "name": str(row[2] or "Operator"),
-        "mfa_enabled": bool(row[3]),
-        "pin_configured": bool(row[4]),
-        "created_at": str(row[5])
+        "email": email,
+        "name": name,
+        "role": str(row[3] or "operator"),
+        "mfa_enabled": bool(row[4]),
+        "pin_configured": bool(row[5] or row[6]),
+        "email_verified": bool(row[7]) if row[7] is not None else True,
+        "created_at": str(row[8])
     }
 
 
@@ -2075,44 +2105,119 @@ async def recalculate_security(
     else:
         ensure_owner(uid, current_user)
 
-    sid = req.session_id
-    if not sid:
-        s_row = await (await conn.execute(
-            "SELECT id FROM user_sessions WHERE CAST(user_id AS TEXT) = %s AND is_active = TRUE ORDER BY id DESC LIMIT 1",
-            (uid,)
-        )).fetchone()
-        if s_row:
-            sid = int(s_row[0])
-        else:
-            sid_res = await continuous_orchestrator.create_session(
-                user_id=uid,
-                device_info={"user_agent": "Browser Client"},
-                location_info={},
-                ip_address="127.0.0.1"
-            )
-            sid = int(sid_res.get("session_id", 1))
-    else:
-        # Verify caller owns session unless admin
-        if current_user.get("role") != "admin":
-            s_chk = await conn.execute(
-                "SELECT id FROM user_sessions WHERE id = %s AND CAST(user_id AS TEXT) = %s",
-                (sid, uid)
-            )
-            if not await s_chk.fetchone():
-                raise HTTPException(status_code=403, detail="Access denied to requested session.")
+    is_uuid_user = False
+    try:
+        uuid.UUID(uid)
+        is_uuid_user = True
+    except (ValueError, AttributeError):
+        is_uuid_user = False
 
+    db_uid: Optional[str] = uid if is_uuid_user else None
+    if db_uid:
+        u_chk = await conn.execute("SELECT id FROM users WHERE CAST(id AS TEXT) = %s", (db_uid,))
+        if not await u_chk.fetchone():
+            db_uid = None
+
+    sid = req.session_id
     telemetry = req.telemetry or {}
     device_info = req.device_info or {}
     location_info = req.location_info or {}
 
-    result = await continuous_orchestrator.process_continuous_telemetry(
-        user_id=uid,
-        session_id=sid,
-        telemetry=telemetry,
-        device_info=device_info,
-        location_info=location_info,
-        ip_address=location_info.get("ip_address") or "127.0.0.1"
-    )
+    if db_uid:
+        if not sid:
+            s_row = await (await conn.execute(
+                "SELECT id FROM user_sessions WHERE CAST(user_id AS TEXT) = %s AND is_active = TRUE ORDER BY id DESC LIMIT 1",
+                (db_uid,)
+            )).fetchone()
+            if s_row:
+                sid = int(s_row[0])
+            else:
+                sid_res = await continuous_orchestrator.create_session(
+                    user_id=db_uid,
+                    device_info={"user_agent": "Browser Client"},
+                    location_info={},
+                    ip_address="127.0.0.1"
+                )
+                sid = int(sid_res.get("session_id", 1))
+        else:
+            if current_user.get("role") != "admin":
+                s_chk = await conn.execute(
+                    "SELECT id FROM user_sessions WHERE id = %s AND CAST(user_id AS TEXT) = %s",
+                    (sid, db_uid)
+                )
+                if not await s_chk.fetchone():
+                    raise HTTPException(status_code=403, detail="Access denied to requested session.")
+
+        result = await continuous_orchestrator.process_continuous_telemetry(
+            user_id=db_uid,
+            session_id=sid,
+            telemetry=telemetry,
+            device_info=device_info,
+            location_info=location_info,
+            ip_address=location_info.get("ip_address") or "127.0.0.1"
+        )
+    else:
+        # Admin or non-UUID synthetic check: run ML + TrustRiskEngine directly without UUID FK failure
+        import numpy as np
+        sid = None
+        ks = float(telemetry.get("keystroke_speed", 3.5) or 3.5)
+        kv = float(telemetry.get("keystroke_variance", 0.05) or 0.05)
+        ms = float(telemetry.get("mouse_speed", 450.0) or 450.0)
+        md = float(telemetry.get("mouse_distance", 300.0) or 300.0)
+        clicks = float(telemetry.get("click_count", 5.0) or 5.0)
+        scrolls = float(telemetry.get("scroll_count", 2.0) or 2.0)
+        idle_secs = float(telemetry.get("idle_seconds", 0.0) or 0.0)
+        dev_trust = float(device_info.get("trust_score", 90.0) or 90.0)
+        loc_dev = 95.0 if location_info.get("impossible_travel") else 10.0
+
+        feature_vector = np.array([ks, kv, ms, md, clicks, scrolls, idle_secs, dev_trust, loc_dev])
+        ml_out = ml_trainer.predict_anomaly(feature_vector)
+        ai_anomaly = float(ml_out.get("anomaly_score", 10.0))
+
+        risk_factors = {
+            "is_new_device": bool(device_info.get("is_new", False)),
+            "browser_changed": bool(device_info.get("browser_changed", False)),
+            "ip_changed": bool(telemetry.get("ip_changed", False)),
+            "location_changed": bool(location_info.get("location_changed", False)),
+            "ai_anomaly_score": ai_anomaly,
+            "idle_time_seconds": int(idle_secs),
+            "vpn_detected": bool(location_info.get("vpn_detected", False)),
+            "impossible_travel_detected": bool(location_info.get("impossible_travel", False)),
+            "pin_verified": True,
+        }
+        trust_factors = {
+            "recent_successful_logins": 2,
+            "device_trust_score": dev_trust,
+            "behavior_consistency_score": 85.0,
+            "session_duration_minutes": float(telemetry.get("session_duration_minutes", 5.0) or 5.0),
+            "browser_changed": bool(device_info.get("browser_changed", False)),
+            "location_changed": bool(location_info.get("location_changed", False)),
+            "ai_anomaly_score": ai_anomaly,
+            "pin_verified": True,
+            "step_up_completed": True,
+        }
+        risk_res = await trust_risk_engine.calculate_risk_score(uid, 0, None, risk_factors)
+        trust_res = await trust_risk_engine.calculate_trust_score(uid, 0, None, trust_factors)
+        policy_res = await trust_risk_engine.evaluate_zero_trust_policy(
+            user_id=uid,
+            session_id=0,
+            trust_score=float(trust_res["trust_score"]),
+            risk_score=float(risk_res["risk_score"]),
+        )
+        confidence_val = trust_risk_engine.calculate_confidence_score(
+            float(trust_res["trust_score"]),
+            float(risk_res["risk_score"]),
+        )
+        result = {
+            "risk_score": float(risk_res["risk_score"]),
+            "trust_score": float(trust_res["trust_score"]),
+            "policy_decision": policy_res,
+            "step_up_required": policy_res.get("decision") == "STEP_UP_MFA",
+            "session_terminated": policy_res.get("decision") == "RESTRICT",
+            "device_trust_score": dev_trust,
+            "ai_anomaly_score": ai_anomaly,
+            "confidence_score": float(confidence_val),
+        }
 
     risk_score = float(result.get("risk_score", 18.0))
     trust_score = float(result.get("trust_score", 82.0))
@@ -2146,7 +2251,8 @@ async def recalculate_security(
     await conn.execute(
         """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
            VALUES (%s, %s, 'SECURITY_RECALCULATION', 'SUCCESS', %s, %s, %s, NOW())""",
-        (str(uuid.uuid4()), uid, risk_level, trust_level, json.dumps({
+        (str(uuid.uuid4()), db_uid, risk_level, trust_level, json.dumps({
+            "actor": uid,
             "session_id": sid,
             "risk_score": risk_score,
             "trust_score": trust_score,
@@ -2163,7 +2269,7 @@ async def recalculate_security(
         (
             str(uuid.uuid4()),
             f"evt-recalc-{int(datetime.now(timezone.utc).timestamp())}",
-            uid,
+            db_uid,
             sid,
             "XAI-IsolationForest-GBM-v2.1",
             json.dumps(features),
@@ -3357,7 +3463,7 @@ async def create_policy(
     """Create a new Zero Trust policy (Admin Only)"""
     await conn.execute(
         """INSERT INTO trust_policies (name, description, policy_type, priority, enabled, created_at)
-           VALUES (%s, %s, %s, %s, 1, NOW())""",
+           VALUES (%s, %s, %s, %s, TRUE, NOW())""",
         (req.name, req.description, req.policy_type, req.priority)
     )
     await conn.commit()
@@ -3433,6 +3539,24 @@ async def get_user_profile(
     conn: DatabaseConnection = Depends(get_db)
 ):
     uid = str(current_user["id"])
+    if uid == "admin":
+        return {
+            "user_id": "admin",
+            "name": "System Administrator",
+            "email": current_user.get("email") or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+            "role": "admin",
+            "account_status": "ACTIVE",
+            "mfa_status": "CONFIGURED",
+            "pin_configured": True,
+            "mfa_methods": [{"method": "Admin Access Key", "configured": True, "type": "Privileged Session"}],
+            "last_successful_login": datetime.now(timezone.utc).isoformat(),
+            "last_failed_login": None,
+            "last_failed_login_reason": "None",
+            "current_session": None,
+            "device_status": {"fingerprint": "Admin Console", "is_trusted": True, "platform": "Console", "browser": "HTTPS"},
+            "security_risk_status": {"trust_score": 100.0, "risk_score": 0.0, "risk_level": "LOW", "decision": "ALLOW"},
+        }
+
     u_res = await conn.execute(
         """SELECT id, email, name, role, is_active, mfa_enabled, secure_pin_configured, 
                   last_login, last_failed_login, last_failed_login_reason, created_at
@@ -3444,7 +3568,19 @@ async def get_user_profile(
         raise HTTPException(status_code=404, detail="User profile not found")
 
     email = str(u_row[1])
-    name = str(u_row[2] or "Operator")
+    name = str(u_row[2]).strip() if u_row[2] else ""
+    if not name or name in ("Operator", "Security Operator"):
+        try:
+            na_res = await conn.execute('SELECT name FROM neon_auth."user" WHERE email = %s LIMIT 1', (email.lower(),))
+            na_row = await na_res.fetchone()
+            if na_row and na_row[0] and str(na_row[0]).strip():
+                name = str(na_row[0]).strip()
+                await conn.execute("UPDATE users SET name = %s WHERE CAST(id AS TEXT) = %s", (name, uid))
+                await conn.commit()
+        except Exception:
+            pass
+    if not name:
+        name = email.split("@")[0]
     role = str(u_row[3] or "operator")
     is_active = bool(u_row[4])
     mfa_enabled = bool(u_row[5])

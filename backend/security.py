@@ -491,10 +491,11 @@ def _parse_iso_dt(val: Any) -> Optional[datetime]:
 
 
 async def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)
 ) -> Dict[str, Any]:
     """
-    FastAPI dependency to authenticate requests with a Bearer JWT.
+    FastAPI dependency to authenticate requests with a Bearer JWT or HttpOnly admin_jwt cookie.
     Enforces:
     - Replay check against revoked_tokens (jti)
     - Strict session binding & ownership for locally issued tokens
@@ -502,10 +503,14 @@ async def get_current_user(
     - Authoritative DB user state & role resolution
     - Explicit Neon-issued token policy (verified email & active DB user)
     """
-    if not credentials or not credentials.credentials:
+    token: Optional[str] = None
+    if credentials and credentials.credentials:
+        token = credentials.credentials
+    elif request.cookies.get("admin_jwt"):
+        token = request.cookies.get("admin_jwt")
+    if not token:
         raise HTTPException(status_code=401, detail="Authentication credentials required")
-    
-    token = credentials.credentials
+
     payload = decode_token(token, expected_type="access")
     user_id = payload.get("sub") or payload.get("id") or payload.get("user_id")
     if not user_id:
