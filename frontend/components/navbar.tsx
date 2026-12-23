@@ -15,7 +15,7 @@ const links = [
   { href: '/federated', label: 'Federated AI Simulation', icon: Network },
   { href: '/dashboard/threats', label: 'Threat Intelligence', icon: ShieldCheck },
   { href: '/dashboard/security-events', label: 'Security Events', icon: Activity },
-  { href: '/dashboard/audit', label: 'Audit Logs', icon: ClipboardList },
+  { href: '/dashboard/audit', label: 'User Audit Activities', icon: ClipboardList },
   { href: '/dashboard/policies', label: 'Policy Control', icon: SlidersHorizontal },
 ]
 

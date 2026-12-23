@@ -546,3 +546,81 @@ async def test_pin_enrollment_six_month_window_and_mfa_expiry():
             json={"email": test_email, "challenge_token": valid_jwt_exp_db, "secret_pin": "849271"},
         )
         assert mfa_res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_user_audit_activities_isolation_and_scope():
+    """Verify GET /api/audit/logs?scope=user returns only caller's personal user activities"""
+    import httpx
+    from main import app
+    from database import db_manager
+    from security import create_access_token
+
+    await db_manager.initialize()
+    u1_id = str(uuid.uuid4())
+    u2_id = str(uuid.uuid4())
+    u1_email = f"audit1-{u1_id[:8]}@zerotrust.com"
+    u2_email = f"audit2-{u2_id[:8]}@zerotrust.com"
+    s1_tok = f"audit_s1_{uuid.uuid4().hex}"
+    s2_tok = f"audit_s2_{uuid.uuid4().hex}"
+
+    async with db_manager.get_connection() as conn:
+        for uid, eml, st in ((u1_id, u1_email, s1_tok), (u2_id, u2_email, s2_tok)):
+            await conn.execute(
+                """INSERT INTO users (id, email, password_hash, role, is_active, email_verified, created_at)
+                   VALUES (%s, %s, %s, 'operator', TRUE, TRUE, NOW())""",
+                (uid, eml, hash_password("AuditIsoPwd#2026")),
+            )
+        r1 = await conn.execute(
+            """INSERT INTO user_sessions (user_id, session_token, is_active, session_status, trust_score, risk_score, created_at)
+               VALUES (%s, %s, TRUE, 'ACTIVE', 90.0, 10.0, NOW()) RETURNING id""",
+            (u1_id, s1_tok),
+        )
+        sid1 = str((await r1.fetchone())[0])
+        r2 = await conn.execute(
+            """INSERT INTO user_sessions (user_id, session_token, is_active, session_status, trust_score, risk_score, created_at)
+               VALUES (%s, %s, TRUE, 'ACTIVE', 90.0, 10.0, NOW()) RETURNING id""",
+            (u2_id, s2_tok),
+        )
+        sid2 = str((await r2.fetchone())[0])
+
+        # Personal user event, excluded ADMIN_ event, and other user's event
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, created_at)
+               VALUES (%s, %s, 'LOGIN_SUCCESS_MFA_COMPLETED', 'SUCCESS', 'LOW', 'TRUSTED', NOW())""",
+            (str(uuid.uuid4()), u1_id),
+        )
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, created_at)
+               VALUES (%s, %s, 'ADMIN_USER_SUSPENDED', 'SUCCESS', 'LOW', 'TRUSTED', NOW())""",
+            (str(uuid.uuid4()), u1_id),
+        )
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, created_at)
+               VALUES (%s, %s, 'PASSWORD_RESET_SUCCESS', 'SUCCESS', 'LOW', 'TRUSTED', NOW())""",
+            (str(uuid.uuid4()), u2_id),
+        )
+        await conn.commit()
+
+    tok1 = create_access_token(user_id=u1_id, email=u1_email, role="operator", session_id=sid1)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.get("/api/audit/logs?scope=user&time_range=1d", headers={"Authorization": f"Bearer {tok1}"})
+            assert res.status_code == 200
+            rows = res.json()
+            actions = [r["action_type"] for r in rows]
+            assert "LOGIN_SUCCESS_MFA_COMPLETED" in actions
+            assert "ADMIN_USER_SUSPENDED" not in actions
+            assert all(r["user_id"] == u1_id for r in rows)
+
+            # Cross-user IDOR denied
+            idor_res = await client.get(f"/api/audit/logs/{u2_id}?scope=user", headers={"Authorization": f"Bearer {tok1}"})
+            assert idor_res.status_code == 403
+    finally:
+        async with db_manager.get_connection() as conn:
+            for uid in (u1_id, u2_id):
+                await conn.execute("DELETE FROM audit_logs WHERE user_id = %s", (uid,))
+                await conn.execute("DELETE FROM user_sessions WHERE user_id = %s", (uid,))
+                await conn.execute("DELETE FROM users WHERE id = %s", (uid,))
+            await conn.commit()

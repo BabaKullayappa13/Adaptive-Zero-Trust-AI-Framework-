@@ -152,14 +152,15 @@ export default function AdminSimulationPage() {
       <AdminSessionGuard />
       <div className="flex flex-col lg:flex-row min-h-screen bg-slate-950 text-slate-100">
         <AdminSidebar />
-        <main className="flex-1 px-4 py-6 sm:px-8 lg:px-12 overflow-y-auto">
-          <div className="max-w-7xl mx-auto space-y-8">
+        <main className="flex-1 px-4 py-4 sm:px-8 lg:px-10 overflow-y-auto">
+          <div className="max-w-7xl mx-auto space-y-5">
             {/* Section 1: Threat Simulation Header and Navigation */}
             <AdminHeader
               eyebrow="ADAPTIVE SECURITY LAB · POLICY VALIDATION"
               title="Threat Simulation & Response"
-              description="Execute controlled security scenarios against the Adaptive Zero Trust engine to validate AI-driven risk assessment, access policies, and security enforcement. Review execution results and audit evidence in real time."
+              description="Run controlled security scenarios to validate AI risk assessment, access policies and security enforcement."
               icon={Flame}
+              compact
             >
               <div className="flex items-center gap-2">
                 <button
@@ -199,30 +200,30 @@ export default function AdminSimulationPage() {
             </AdminHeader>
 
             {/* KPI Summary Strip */}
-            <section className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="soc-panel p-4 border border-white/10">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-1">Configured Vectors</p>
-                <p className="text-2xl font-bold font-mono text-cyan-300">{attackScenarios.length}</p>
-                <p className="text-[10px] text-slate-500 mt-1">MITRE ATT&amp;CK mapped</p>
+            <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="soc-panel p-3 border border-white/10">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-0.5">Configured Vectors</p>
+                <p className="text-xl font-bold font-mono text-cyan-300">{attackScenarios.length}</p>
+                <p className="text-[10px] text-slate-500">MITRE ATT&amp;CK mapped</p>
               </div>
-              <div className="soc-panel p-4 border border-white/10">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-1">Critical Severity</p>
-                <p className="text-2xl font-bold font-mono text-rose-400">
+              <div className="soc-panel p-3 border border-white/10">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-0.5">Critical Severity</p>
+                <p className="text-xl font-bold font-mono text-rose-400">
                   {attackScenarios.filter((s) => s.severity === 'CRITICAL').length}
                 </p>
-                <p className="text-[10px] text-slate-500 mt-1">Immediate session revoke</p>
+                <p className="text-[10px] text-slate-500">Immediate session revoke</p>
               </div>
-              <div className="soc-panel p-4 border border-white/10">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-1">High / Medium Severity</p>
-                <p className="text-2xl font-bold font-mono text-amber-400">
+              <div className="soc-panel p-3 border border-white/10">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-0.5">High / Medium Severity</p>
+                <p className="text-xl font-bold font-mono text-amber-400">
                   {attackScenarios.filter((s) => s.severity === 'HIGH' || s.severity === 'MEDIUM').length}
                 </p>
-                <p className="text-[10px] text-slate-500 mt-1">MFA challenge / isolation</p>
+                <p className="text-[10px] text-slate-500">MFA challenge / isolation</p>
               </div>
-              <div className="soc-panel p-4 border border-white/10">
-                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-1">Policy Engine State</p>
-                <p className="text-base font-bold text-emerald-400 mt-1">Enforcing v2.0</p>
-                <p className="text-[10px] text-slate-500 mt-1">Live Zero Trust synthesis</p>
+              <div className="soc-panel p-3 border border-white/10">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-0.5">Policy Engine State</p>
+                <p className="text-sm font-bold text-emerald-400 mt-0.5">Enforcing v2.0</p>
+                <p className="text-[10px] text-slate-500">Live Zero Trust synthesis</p>
               </div>
             </section>
 

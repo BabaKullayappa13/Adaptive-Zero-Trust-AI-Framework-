@@ -44,18 +44,23 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <main className="min-h-screen bg-background flex items-center justify-center px-6 py-20">
-      <section className="w-full max-w-md space-y-8">
-        <div className="text-center space-y-2"><h1 className="text-3xl font-bold text-foreground">Reset Password</h1><p className="text-slate-400">Use the token from your reset email.</p></div>
-        <form onSubmit={handleSubmit} className="space-y-5">
-          <input aria-label="Email Address" type="email" value={email} onChange={(event) => setEmail(event.target.value)} className="input" placeholder="Email Address" required disabled={isLoading} />
-          <input aria-label="Reset token" value={token} onChange={(event) => setToken(event.target.value)} className="input" placeholder="Reset token" required disabled={isLoading} />
-          <input aria-label="New password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="input" placeholder="New password" required disabled={isLoading} />
-          <input aria-label="Confirm new password" type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} className="input" placeholder="Confirm new password" required disabled={isLoading} />
-          {error && <p role="alert" className="rounded-lg border border-red-700 bg-red-900/20 p-3 text-sm text-red-200">{error}</p>}
-          <button type="submit" disabled={isLoading} className="w-full btn btn-primary py-3 font-semibold">{isLoading ? 'Resetting...' : 'Reset Password'}</button>
+    <main className="soc-shell flex min-h-screen items-center justify-center px-5 py-12">
+      <section className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900/70 p-6 sm:p-8 backdrop-blur-xl shadow-2xl space-y-6">
+        <div className="text-center space-y-2">
+          <h1 className="text-2xl font-bold text-slate-100">Reset Password</h1>
+          <p className="text-xs text-slate-400">Use the token from your reset email to set a strong new password.</p>
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <input aria-label="Email Address" type="email" value={email} onChange={(event) => setEmail(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="Email Address" required disabled={isLoading} />
+          <input aria-label="Reset token" value={token} onChange={(event) => setToken(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="Reset token" required disabled={isLoading} />
+          <input aria-label="New password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="New password" required disabled={isLoading} />
+          <input aria-label="Confirm new password" type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="Confirm new password" required disabled={isLoading} />
+          {error && <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">{error}</p>}
+          <button type="submit" disabled={isLoading} className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed">{isLoading ? 'Resetting...' : 'Reset Password'}</button>
         </form>
-        <Link href="/auth/login" className="block text-center text-primary hover:underline">Return to Sign In</Link>
+        <div className="border-t border-white/10 pt-4 text-center text-xs">
+          <Link href="/auth/login" className="font-semibold text-cyan-300 hover:text-cyan-200 hover:underline">Return to Sign In</Link>
+        </div>
       </section>
     </main>
   )

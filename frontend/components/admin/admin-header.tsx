@@ -10,6 +10,7 @@ interface AdminHeaderProps {
   description?: string
   eyebrow?: string
   icon?: LucideIcon
+  compact?: boolean
   children?: React.ReactNode
 }
 
@@ -18,20 +19,21 @@ export default function AdminHeader({
   description,
   eyebrow = 'Adaptive Zero-Trust AI Framework',
   icon: Icon = ShieldCheck,
+  compact = false,
   children
 }: AdminHeaderProps) {
   return (
-    <header className="flex flex-col gap-5 border-b border-white/10 pb-6 lg:flex-row lg:items-start lg:justify-between">
+    <header className={`flex flex-col border-b border-white/10 lg:flex-row lg:items-start lg:justify-between ${compact ? 'gap-3 pb-3.5' : 'gap-5 pb-6'}`}>
       {/* Left Side: Logo, Title, Eyebrow, Description */}
       <div className="flex items-start gap-3.5 min-w-0">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl border border-cyan-400/30 bg-cyan-400/10 text-cyan-300 shadow-sm shadow-cyan-950/50 mt-0.5">
+        <span className={`flex shrink-0 items-center justify-center rounded-2xl border border-cyan-400/30 bg-cyan-400/10 text-cyan-300 shadow-sm shadow-cyan-950/50 mt-0.5 ${compact ? 'size-10' : 'size-11'}`}>
           <Icon className="size-5" />
         </span>
         <div className="min-w-0 space-y-1">
           <p className="eyebrow text-cyan-300 tracking-wider text-[11px] uppercase font-semibold">
             {eyebrow}
           </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white truncate">
+          <h1 className={`${compact ? 'text-xl sm:text-2xl' : 'text-2xl sm:text-3xl'} font-semibold tracking-tight text-white truncate`}>
             {title}
           </h1>
           {description && (

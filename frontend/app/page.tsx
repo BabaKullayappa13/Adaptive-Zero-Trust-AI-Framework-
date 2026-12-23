@@ -28,8 +28,8 @@ export default function HomePage() {
           <span className="flex size-10 items-center justify-center rounded-xl border border-primary/30 bg-primary/10 text-primary"><ShieldCheck className="size-5" /></span>
           <span className="text-sm font-semibold tracking-[0.12em]">ADAPTIVE <span className="text-primary">ZERO TRUST AI</span><small className="mt-1 block text-[9px] font-medium tracking-[0.24em] text-muted-foreground">SECURITY CONTROL PLANE</small></span>
         </Link>
-        <nav className="hidden items-center gap-7 text-sm text-muted-foreground md:flex" aria-label="Main navigation"><a href="#platform" className="transition hover:text-foreground">Platform</a><a href="#architecture" className="transition hover:text-foreground">Architecture</a><a href="#intelligence" className="transition hover:text-foreground">Intelligence</a><Link href="/auth/login" className="button-signin py-2 px-4 text-sm">Sign in</Link><Link href="/auth/register" className="button-primary">Get started <ArrowRight data-icon="inline-end" /></Link></nav>
-        <Link href="/auth/login" className="button-signin text-sm md:hidden">Sign in</Link>
+        <nav className="hidden items-center gap-7 text-sm text-muted-foreground md:flex" aria-label="Main navigation"><a href="#platform" className="transition hover:text-foreground">Platform</a><a href="#architecture" className="transition hover:text-foreground">Architecture</a><a href="#intelligence" className="transition hover:text-foreground">Intelligence</a><Link href="/auth/login" className="button-signin">Sign in</Link><Link href="/auth/register" className="button-primary">Get started <ArrowRight data-icon="inline-end" /></Link></nav>
+        <Link href="/auth/login" className="button-signin md:hidden">Sign in</Link>
       </div>
     </header>
 

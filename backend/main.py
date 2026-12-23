@@ -356,9 +356,25 @@ async def add_security_headers(request: Request, call_next):
         has_auth_cookie = bool(request.cookies.get("admin_session") or request.cookies.get("admin_jwt"))
         has_bearer = bool(request.headers.get("authorization"))
         if has_auth_cookie and not has_bearer:
+            import re as _re
             origin = (request.headers.get("origin") or "").rstrip("/")
             referer = request.headers.get("referer") or ""
-            origin_ok = origin in ALLOWED_ORIGINS if origin else any(referer.startswith(o) for o in ALLOWED_ORIGINS) if referer else False
+            is_dev = os.getenv("ENVIRONMENT", "development").strip().lower() != "production"
+            def _is_allowed_origin(val: str) -> bool:
+                if not val:
+                    return False
+                if val in ALLOWED_ORIGINS:
+                    return True
+                if is_dev and _re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", val, _re.IGNORECASE):
+                    return True
+                return False
+            origin_ok = (
+                _is_allowed_origin(origin)
+                if origin
+                else (any(referer.startswith(o) for o in ALLOWED_ORIGINS) or (is_dev and bool(_re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?(/|$)", referer, _re.IGNORECASE))))
+                if referer
+                else False
+            )
             if (origin or referer) and not origin_ok:
                 return JSONResponse(status_code=403, content={"detail": "CSRF validation failed: cross-origin request rejected."})
 
@@ -3276,13 +3292,25 @@ async def delete_admin_user(
     await conn.execute("UPDATE user_sessions SET is_active = FALSE WHERE user_id = %s", (user_id,))
     await conn.execute("DELETE FROM users WHERE id = %s", (user_id,))
 
+    # Preserve deletion audit trail with user_id = NULL (matching ON DELETE SET NULL FK on audit_logs)
     await conn.execute(
         """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
-           VALUES (%s, %s, 'ADMIN_USER_DELETED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
-        (str(uuid.uuid4()), user_id, json.dumps({"deleted_by": admin.get("id", "admin"), "email": target[2]}))
+           VALUES (%s, NULL, 'ADMIN_USER_DELETED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            json.dumps({
+                "deleted_by": admin.get("id", "admin"),
+                "deleted_user_id": str(user_id),
+                "email": target[2],
+            }),
+        ),
     )
     await conn.commit()
-    return {"status": "SUCCESS", "message": f"User {target[2]} deleted successfully."}
+    return {
+        "status": "SUCCESS",
+        "deleted_user_id": str(user_id),
+        "message": "User account deleted successfully.",
+    }
 
 
 def _sanitize_csv_cell(value: Any) -> str:
@@ -3531,52 +3559,64 @@ async def get_audit_logs(
     limit: int = 50,
     time_range: Optional[str] = None,
     sort_order: str = "desc",
+    scope: Optional[str] = None,
     current_user: Dict[str, Any] = Depends(get_current_user),
     conn: DatabaseConnection = Depends(get_db)
 ):
     """Retrieve security audit logs with strict role authorization, time filters, and user isolation"""
     caller_id = str(current_user["id"])
     is_admin = current_user.get("role") == "admin"
+    user_scoped = bool(scope and scope.lower().strip() in ("user", "self"))
 
     if user_id:
         ensure_owner(user_id, current_user)
         target_user_id = user_id
+    elif user_scoped:
+        target_user_id = caller_id
     elif is_admin:
         target_user_id = None
     else:
         target_user_id = caller_id
 
-    # Time-range filter
-    interval_sql = "1=1"
+    # Compute UTC window in Python so PostgreSQL & SQLite filter identically
+    since_dt: Optional[datetime] = None
     if time_range:
         tr = time_range.lower().strip()
+        now_utc = datetime.now(timezone.utc)
         if tr in ("1h", "1 hour", "hour"):
-            interval_sql = "created_at >= NOW() - INTERVAL '1 hour'"
+            since_dt = now_utc - timedelta(hours=1)
         elif tr in ("1d", "1 day", "day", "24h"):
-            interval_sql = "created_at >= NOW() - INTERVAL '24 hours'"
+            since_dt = now_utc - timedelta(hours=24)
         elif tr in ("7d", "7 days", "week", "1w"):
-            interval_sql = "created_at >= NOW() - INTERVAL '7 days'"
+            since_dt = now_utc - timedelta(days=7)
         elif tr in ("1m", "1 month", "month", "30d"):
-            interval_sql = "created_at >= NOW() - INTERVAL '30 days'"
+            since_dt = now_utc - timedelta(days=30)
 
     order_dir = "ASC" if sort_order.lower() == "asc" else "DESC"
+    where_parts: List[str] = []
+    params: List[Any] = []
 
     if target_user_id:
-        query = f"""
-            SELECT id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at 
-            FROM audit_logs 
-            WHERE user_id = %s AND {interval_sql} 
-            ORDER BY created_at {order_dir} LIMIT %s
-        """
-        res = await conn.execute(query, (target_user_id, limit))
-    else:
-        query = f"""
-            SELECT id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at 
-            FROM audit_logs 
-            WHERE {interval_sql} 
-            ORDER BY created_at {order_dir} LIMIT %s
-        """
-        res = await conn.execute(query, (limit,))
+        where_parts.append("user_id = %s")
+        params.append(target_user_id)
+    if since_dt is not None:
+        where_parts.append("created_at >= %s")
+        params.append(since_dt)
+    if user_scoped or not is_admin:
+        where_parts.append("action_type NOT LIKE %s")
+        params.append("ADMIN_%")
+        where_parts.append("action_type NOT LIKE %s")
+        params.append("POLICY_%")
+
+    where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+    params.append(limit)
+    query = f"""
+        SELECT id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at
+        FROM audit_logs
+        {where_sql}
+        ORDER BY created_at {order_dir} LIMIT %s
+    """
+    res = await conn.execute(query, tuple(params))
 
     rows = await res.fetchall()
     results = []

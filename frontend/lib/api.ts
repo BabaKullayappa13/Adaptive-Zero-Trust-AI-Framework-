@@ -288,7 +288,7 @@ class APIClient {
   }
 
   async deleteAdminUser(userId: string) {
-    return this.client.delete(`/api/admin/user/${userId}`)
+    return this.client.delete(`/api/admin/users/${userId}`)
   }
 
   async suspendAdminUser(userId: string, data: { reason: string; duration_hours?: number; suspended_until?: string }) {
@@ -356,11 +356,12 @@ class APIClient {
     return this.client.post('/api/security/recalculate', data || {})
   }
 
-  async getAuditLogs(userId?: string, limit: number = 50, timeRange?: string, sortOrder?: string) {
+  async getAuditLogs(userId?: string, limit: number = 50, timeRange?: string, sortOrder?: string, scope?: string) {
     const params = new URLSearchParams()
     params.set('limit', String(limit))
     if (timeRange && timeRange !== 'all') params.set('time_range', timeRange)
     if (sortOrder) params.set('sort_order', sortOrder)
+    if (scope) params.set('scope', scope)
     const base = userId ? `/api/audit/logs/${userId}` : '/api/audit/logs'
     return this.client.get(`${base}?${params.toString()}`)
   }

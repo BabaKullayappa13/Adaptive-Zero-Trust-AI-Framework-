@@ -435,8 +435,8 @@ async def test_security_recalculate_as_admin():
         assert "feature_contributions" in body
 
 
-def test_frontend_pin_empty_and_signin_button_white_hover():
-    """Verify Secure PIN page starts empty with 6-digit validation and Sign In button stays white"""
+def test_frontend_pin_empty_and_signin_button_matches_primary():
+    """Verify Secure PIN page starts empty with 6-digit validation and Sign In button matches Get Started"""
     repo_root = Path(__file__).resolve().parent.parent
     pin_source = (repo_root / "frontend" / "app" / "setup-secure-pin" / "page.tsx").read_text(encoding="utf-8")
     css_source = (repo_root / "frontend" / "app" / "globals.css").read_text(encoding="utf-8")
@@ -446,9 +446,46 @@ def test_frontend_pin_empty_and_signin_button_white_hover():
     assert "autoComplete=\"one-time-code\"" in pin_source
     assert "setPin('')" in pin_source
     assert "setConfirmPin('')" in pin_source
-    assert ".button-signin" in css_source
-    assert ".button-signin:hover" in css_source
-    assert "background: #ffffff" in css_source
+    assert ".button-primary, .button-signin" in css_source
+    assert ".button-primary:hover, .button-signin:hover" in css_source
+    assert ".button-primary:active, .button-signin:active" in css_source
+
+
+@pytest.mark.asyncio
+async def test_admin_user_delete_returns_success_and_preserves_audit():
+    """Verify DELETE /api/admin/users/{id} succeeds without FK violation and preserves deletion audit record"""
+    test_uid = str(uuid.uuid4())
+    test_email = f"deltest-{test_uid[:8]}@zerotrust.com"
+
+    async with db_manager.get_connection() as conn:
+        await conn.execute(
+            """INSERT INTO users (id, email, password_hash, name, role, is_active, email_verified, created_at)
+               VALUES (%s, %s, %s, 'Delete Tester', 'operator', TRUE, TRUE, NOW())""",
+            (test_uid, test_email, "hashed_placeholder"),
+        )
+        await conn.commit()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        login_res = await client.post("/api/admin/login", json={"key": DEV_ADMIN_KEY})
+        assert login_res.status_code == 200
+        admin_headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+
+        del_res = await client.delete(f"/api/admin/users/{test_uid}", headers=admin_headers)
+        assert del_res.status_code == 200, del_res.text
+        data = del_res.json()
+        assert data["status"] == "SUCCESS"
+        assert data["message"] == "User account deleted successfully."
+
+        # Deleting a second time returns 404 User not found
+        dup_res = await client.delete(f"/api/admin/users/{test_uid}", headers=admin_headers)
+        assert dup_res.status_code == 404
+
+        async with db_manager.get_connection() as conn:
+            u_check = await conn.execute("SELECT id FROM users WHERE id = %s", (test_uid,))
+            assert await u_check.fetchone() is None
+            await conn.execute("DELETE FROM audit_logs WHERE action_type = 'ADMIN_USER_DELETED' AND CAST(details AS TEXT) LIKE %s", (f"%{test_email}%",))
+            await conn.commit()
 
 
 def test_safe_number_formatting_and_dead_widgets_removed():

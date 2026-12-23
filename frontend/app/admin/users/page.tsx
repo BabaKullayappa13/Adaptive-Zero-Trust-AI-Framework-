@@ -53,6 +53,8 @@ export default function AdminUsersPage() {
 
   const [blockModalUser, setBlockModalUser] = useState<UserItem | null>(null)
   const [blockReason, setBlockReason] = useState('')
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState<UserItem | null>(null)
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null)
 
   const fetchUsers = useCallback(async () => {
     setLoading(true)
@@ -153,14 +155,35 @@ export default function AdminUsersPage() {
   }
 
   // Delete user
-  const handleDelete = async (u: UserItem) => {
-    if (!confirm(`PERMANENT ACTION: Delete user ${u.email}? This cannot be undone.`)) return
+  const handleDelete = (u: UserItem) => {
+    if (deletingUserId) return
+    setDeleteConfirmUser(u)
+  }
+
+  const confirmDeleteUser = async () => {
+    if (!deleteConfirmUser || deletingUserId) return
+    const targetUser = deleteConfirmUser
+    setDeletingUserId(targetUser.id)
     try {
-      await apiClient.deleteAdminUser(u.id)
-      showFeedback('success', `User ${u.email} deleted successfully.`)
-      void fetchUsers()
+      const res = await apiClient.deleteAdminUser(targetUser.id)
+      if (res.status < 200 || res.status >= 300 || (res.data?.status && res.data.status !== 'SUCCESS')) {
+        throw new Error(res.data?.detail || res.data?.message || 'Failed to delete user account.')
+      }
+      setDeleteConfirmUser(null)
+      setUsers((prev) => prev.filter((item) => item.id !== targetUser.id))
+      showFeedback('success', 'User account deleted successfully.')
+      try {
+        const refreshed = await apiClient.getAdminUsers()
+        if (Array.isArray(refreshed.data)) {
+          setUsers(refreshed.data)
+        }
+      } catch {
+        // Directory state already reflects the deleted account; ignore background refresh hiccups
+      }
     } catch (err: any) {
-      showFeedback('error', err?.response?.data?.detail || 'Failed to delete user account.')
+      showFeedback('error', getApiErrorMessage(err, 'Failed to delete user account.'))
+    } finally {
+      setDeletingUserId(null)
     }
   }
 
@@ -169,6 +192,15 @@ export default function AdminUsersPage() {
     String(u.name || '').toLowerCase().includes(search.toLowerCase()) ||
     String(u.role || '').toLowerCase().includes(search.toLowerCase())
   )
+  const [currentPage, setCurrentPage] = useState(1)
+  const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize))
+  const safePage = Math.min(currentPage, totalPages)
+  const paginatedUsers = filteredUsers.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  useEffect(() => {
+    setCurrentPage(1)
+  }, [search])
 
   return (
     <>
@@ -240,8 +272,8 @@ export default function AdminUsersPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[.06]">
-                    {filteredUsers.length > 0 ? (
-                      filteredUsers.map((u) => (
+                    {paginatedUsers.length > 0 ? (
+                      paginatedUsers.map((u) => (
                         <tr key={u.id} className="hover:bg-white/[.02]">
                           <td className="px-5 py-3.5">
                             <p className="font-semibold text-slate-200">{u.name || 'Operator'}</p>
@@ -348,9 +380,12 @@ export default function AdminUsersPage() {
 
                               {/* Delete */}
                               <button
-                                onClick={() => void handleDelete(u)}
+                                type="button"
+                                onClick={() => handleDelete(u)}
+                                disabled={deletingUserId === u.id}
                                 title="Delete user"
-                                className="p-1 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition"
+                                aria-label={`Delete user ${u.email}`}
+                                className="p-1 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 disabled:cursor-not-allowed transition"
                               >
                                 <Trash2 className="size-3.5" />
                               </button>
@@ -368,10 +403,96 @@ export default function AdminUsersPage() {
                   </tbody>
                 </table>
               </div>
+              {filteredUsers.length > pageSize && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-slate-900/40 px-5 py-3 text-xs text-slate-400">
+                  <span>
+                    Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, filteredUsers.length)} of {filteredUsers.length} accounts
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={safePage <= 1}
+                      className="rounded-lg border border-white/10 bg-slate-900 px-3 py-1 font-semibold text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Previous
+                    </button>
+                    <span className="font-mono text-slate-300">
+                      Page {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={safePage >= totalPages}
+                      className="rounded-lg border border-white/10 bg-slate-900 px-3 py-1 font-semibold text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
           </div>
         </main>
       </div>
+
+      {/* Delete Confirmation Modal */}
+      {deleteConfirmUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-user-dialog-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="bg-slate-900 border border-rose-500/30 rounded-2xl p-6 max-w-md w-full space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center">
+              <h3 id="delete-user-dialog-title" className="text-base font-semibold text-white flex items-center gap-2">
+                <Trash2 className="size-5 text-rose-400" />
+                Delete User Account
+              </h3>
+              <button
+                type="button"
+                onClick={() => !deletingUserId && setDeleteConfirmUser(null)}
+                disabled={Boolean(deletingUserId)}
+                aria-label="Close delete confirmation"
+                className="text-slate-400 hover:text-white disabled:opacity-50"
+              >
+                <X className="size-5" />
+              </button>
+            </div>
+            <p className="text-xs leading-5 text-slate-300">
+              Are you sure you want to permanently delete{' '}
+              <span className="font-mono font-semibold text-cyan-300">{deleteConfirmUser.email}</span>?
+              This action cannot be undone. Existing security audit records will be preserved for compliance.
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmUser(null)}
+                disabled={Boolean(deletingUserId)}
+                className="px-4 py-2 rounded-xl border border-white/10 bg-slate-800 text-xs font-semibold text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmDeleteUser()}
+                disabled={Boolean(deletingUserId)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500 text-xs font-semibold text-white hover:bg-rose-400 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {deletingUserId === deleteConfirmUser.id ? (
+                  <>
+                    <RefreshCw className="size-3.5 animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  'Confirm Delete'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Suspend User Modal */}
       {suspendModalUser && (

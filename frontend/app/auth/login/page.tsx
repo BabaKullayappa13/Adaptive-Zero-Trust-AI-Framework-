@@ -60,6 +60,12 @@ export default function LoginPage() {
 
   // Start continuous telemetry tracking on mount to record real behavioral keystroke/mouse dynamics during login
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('reset') === 'success') {
+        setLocalSuccess('Password reset successfully. Please sign in with your new password.')
+      }
+    }
     continuousCollector.startListening()
     return () => {
       continuousCollector.stop()
@@ -372,6 +378,14 @@ export default function LoginPage() {
                         required
                         className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                       />
+                    </div>
+                    <div className="mt-2 flex justify-end">
+                      <Link
+                        href={email.trim() ? `/auth/forgot-password?email=${encodeURIComponent(email.trim())}` : '/auth/forgot-password'}
+                        className="text-xs font-medium text-cyan-300 hover:text-cyan-200 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded"
+                      >
+                        Forgot Password?
+                      </Link>
                     </div>
                   </div>
 
