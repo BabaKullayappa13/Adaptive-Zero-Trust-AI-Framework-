@@ -451,3 +451,28 @@ def test_frontend_pin_empty_and_signin_button_white_hover():
     assert "background: #ffffff" in css_source
 
 
+def test_safe_number_formatting_and_dead_widgets_removed():
+    """Verify legacy unsafe SVG/risk widgets are removed and no unguarded .toFixed remains in views"""
+    repo_root = Path(__file__).resolve().parent.parent
+    assert not (repo_root / "frontend" / "components" / "dashboard" / "trust-score-card.tsx").exists()
+    assert not (repo_root / "frontend" / "components" / "dashboard" / "risk-events-list.tsx").exists()
+
+    num_utils = (repo_root / "frontend" / "lib" / "number-utils.ts").read_text(encoding="utf-8")
+    assert "Number.isFinite" in num_utils
+    assert "export function formatFixed" in num_utils
+    assert "export function formatPercent" in num_utils
+
+    for rel_path in [
+        "frontend/app/federated/page.tsx",
+        "frontend/app/dashboard/continuous-authentication/page.tsx",
+        "frontend/app/security/continuous-auth/page.tsx",
+        "frontend/app/admin/sessions/page.tsx",
+        "frontend/app/admin/security/page.tsx",
+        "frontend/app/admin/phase4/page.tsx",
+        "frontend/app/admin/federated-learning/page.tsx",
+    ]:
+        content = (repo_root / rel_path).read_text(encoding="utf-8")
+        assert ".toFixed(" not in content, f"Unguarded .toFixed( found in {rel_path}"
+
+
+

@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { apiClient } from '@/lib/api'
 import { useAuthStore } from '@/lib/auth-store'
+import { formatFixed, toFiniteNumber } from '@/lib/number-utils'
 
 interface TrustScore {
   score: number
@@ -68,17 +69,38 @@ export default function ContinuousAuthDashboard() {
     try {
       setError(null)
       const response = await apiClient.getContinuousStatus()
-      const status = response.data as {
+      const raw = response.data || {}
+      const status = raw as {
         session?: Session | null
         latest_risk?: { level: string; score: number; created_at: string } | null
+        session_id?: number
+        trust_score?: number | null
+        risk_score?: number | null
+        is_active?: boolean
+        last_activity?: string | null
       }
-      const session = status.session ?? null
+      const session: Session | null = status.session
+        ? status.session
+        : typeof status.session_id === 'number'
+        ? {
+            session_id: status.session_id,
+            device_id: 0,
+            trust_score: toFiniteNumber(status.trust_score) ?? 0,
+            risk_score: toFiniteNumber(status.risk_score) ?? 0,
+            created_at: status.last_activity || new Date().toISOString(),
+            last_activity: status.last_activity ?? null,
+            is_active: Boolean(status.is_active),
+          }
+        : null
       const risk = status.latest_risk ?? null
 
-      setCurrentTrustScore(session?.trust_score ?? 0)
-      setCurrentRiskScore(risk?.score ?? session?.risk_score ?? 0)
-      setTrustScoreHistory(session ? [{ score: session.trust_score, timestamp: session.last_activity ?? session.expires_at ?? new Date().toISOString() }] : [])
-      setRiskScoreHistory(risk ? [{ score: risk.score, level: risk.level, timestamp: risk.created_at }] : [])
+      const resolvedTrust = toFiniteNumber(session?.trust_score) ?? 0
+      const resolvedRisk = toFiniteNumber(risk?.score ?? session?.risk_score) ?? 0
+
+      setCurrentTrustScore(resolvedTrust)
+      setCurrentRiskScore(resolvedRisk)
+      setTrustScoreHistory(session ? [{ score: resolvedTrust, timestamp: session.last_activity ?? session.expires_at ?? new Date().toISOString() }] : [])
+      setRiskScoreHistory(risk ? [{ score: resolvedRisk, level: risk.level, timestamp: risk.created_at }] : [])
       setSessions(session ? [session] : [])
       setDevices([])
     } catch (err) {
@@ -180,7 +202,7 @@ export default function ContinuousAuthDashboard() {
               <CardTitle className="text-sm font-medium">Current Trust Score</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-4xl font-bold text-blue-600">{currentTrustScore.toFixed(0)}</div>
+              <div className="text-4xl font-bold text-blue-600">{formatFixed(currentTrustScore, 0)}</div>
               <p className="text-xs text-muted-foreground mt-2">{getTrustLevelText(currentTrustScore)}</p>
             </CardContent>
           </Card>
@@ -190,7 +212,7 @@ export default function ContinuousAuthDashboard() {
               <CardTitle className="text-sm font-medium">Current Risk Score</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="text-4xl font-bold text-red-600">{currentRiskScore.toFixed(0)}</div>
+              <div className="text-4xl font-bold text-red-600">{formatFixed(currentRiskScore, 0)}</div>
               <p className="text-xs text-muted-foreground mt-2">
                 {currentRiskScore > 75 ? 'Critical' : currentRiskScore > 50 ? 'High' : 'Medium'}
               </p>
@@ -292,11 +314,11 @@ export default function ContinuousAuthDashboard() {
                     <div className="flex gap-4">
                       <div>
                         <p className="text-xs text-muted-foreground">Trust Score</p>
-                        <p className="text-lg font-bold text-blue-600">{session.trust_score.toFixed(0)}</p>
+                        <p className="text-lg font-bold text-blue-600">{formatFixed(session.trust_score, 0)}</p>
                       </div>
                       <div>
                         <p className="text-xs text-muted-foreground">Risk Score</p>
-                        <p className="text-lg font-bold text-red-600">{session.risk_score.toFixed(0)}</p>
+                        <p className="text-lg font-bold text-red-600">{formatFixed(session.risk_score, 0)}</p>
                       </div>
                       {session.is_active && <Badge className="bg-green-600">Active</Badge>}
                     </div>
@@ -327,7 +349,7 @@ export default function ContinuousAuthDashboard() {
                     <div className="flex gap-4 items-center">
                       <div className="text-right">
                         <p className="text-xs text-muted-foreground">Trust Score</p>
-                        <p className="text-lg font-bold">{device.trust_score.toFixed(0)}</p>
+                        <p className="text-lg font-bold">{formatFixed(device.trust_score, 0)}</p>
                       </div>
                       {device.is_trusted && <Badge className="bg-green-600">Trusted</Badge>}
                     </div>

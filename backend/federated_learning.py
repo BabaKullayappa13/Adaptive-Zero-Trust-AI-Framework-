@@ -313,8 +313,8 @@ class FederatedLearningService:
                     "id": int(r[0]),
                     "round_id": int(r[1]),
                     "version": str(r[2]),
-                    "global_accuracy": float(r[3]),
-                    "global_loss": float(r[4]),
+                    "global_accuracy": float(r[3]) if r[3] is not None else None,
+                    "global_loss": float(r[4]) if r[4] is not None else None,
                     "aggregated_at": str(r[5]),
                     "model_type": str(r[6])
                 }

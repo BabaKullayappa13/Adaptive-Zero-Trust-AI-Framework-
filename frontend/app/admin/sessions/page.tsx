@@ -15,6 +15,7 @@ import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatFixed, toFiniteNumber } from '@/lib/number-utils'
 
 export default function AdminSessionsPage() {
   const [sessions, setSessions] = useState<any[]>([])
@@ -109,20 +110,25 @@ export default function AdminSessionsPage() {
                             {s.email}
                           </td>
                           <td className="px-5 py-3.5 font-semibold text-emerald-400">
-                            {s.trust_score?.toFixed(1) || '80.0'}
+                            {formatFixed(s.trust_score, 1)}
                           </td>
                           <td className="px-5 py-3.5 font-semibold">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] ${
-                                s.risk_score >= 60
-                                  ? 'bg-rose-500/20 text-rose-300'
-                                  : s.risk_score >= 30
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-emerald-500/20 text-emerald-300'
-                              }`}
-                            >
-                              {s.risk_score?.toFixed(1) || '20.0'}
-                            </span>
+                            {(() => {
+                              const riskNum = toFiniteNumber(s.risk_score)
+                              return (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] ${
+                                    riskNum !== null && riskNum >= 60
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : riskNum !== null && riskNum >= 30
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : 'bg-emerald-500/20 text-emerald-300'
+                                  }`}
+                                >
+                                  {formatFixed(s.risk_score, 1)}
+                                </span>
+                              )
+                            })()}
                           </td>
                           <td className="px-5 py-3.5">
                             {s.is_active ? (

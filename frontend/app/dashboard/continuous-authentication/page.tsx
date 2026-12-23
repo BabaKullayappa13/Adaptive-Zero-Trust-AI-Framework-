@@ -7,6 +7,7 @@ import Navbar from '@/components/navbar'
 import { useAuthStore } from '@/lib/auth-store'
 import { useContinuousAuth } from '@/components/continuous-auth-provider'
 import { apiClient } from '@/lib/api'
+import { formatFixed, formatPercent, toFiniteNumber } from '@/lib/number-utils'
 
 export default function ContinuousAuthenticationPage() {
   const { user, sessionId, logout, loadUser } = useAuthStore()
@@ -106,26 +107,26 @@ export default function ContinuousAuthenticationPage() {
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="soc-panel p-5">
             <p className="eyebrow">Dynamic Trust Score</p>
-            <p className="mt-3 font-mono text-4xl font-bold text-emerald-300">{trustScore.toFixed(1)}<span className="text-lg text-slate-500">/100</span></p>
+            <p className="mt-3 font-mono text-4xl font-bold text-emerald-300">{formatFixed(trustScore, 1)}<span className="text-lg text-slate-500">/100</span></p>
             <p className="mt-2 text-xs text-slate-400">Category: <strong className="text-emerald-300">{trustLevel}</strong></p>
           </div>
 
           <div className="soc-panel p-5">
             <p className="eyebrow">Dynamic Risk Score</p>
-            <p className="mt-3 font-mono text-4xl font-bold text-cyan-300">{riskScore.toFixed(1)}<span className="text-lg text-slate-500">/100</span></p>
+            <p className="mt-3 font-mono text-4xl font-bold text-cyan-300">{formatFixed(riskScore, 1)}<span className="text-lg text-slate-500">/100</span></p>
             <p className="mt-2 text-xs text-slate-400">Level: <strong className="text-cyan-300">{riskLevel}</strong></p>
           </div>
 
           <div className="soc-panel p-5">
             <p className="eyebrow">Decision Confidence</p>
-            <p className="mt-3 font-mono text-4xl font-bold text-violet-300">{confidenceScore.toFixed(1)}%</p>
+            <p className="mt-3 font-mono text-4xl font-bold text-violet-300">{formatPercent(confidenceScore, 1)}</p>
             <p className="mt-2 text-xs text-slate-400">High statistical confidence</p>
           </div>
 
           <div className="soc-panel p-5">
             <p className="eyebrow">Continuous Policy State</p>
             <p className="mt-3 font-mono text-xl font-bold text-slate-100">
-              {riskScore >= 60 ? 'STEP_UP_MFA' : 'ALLOW_MONITORED'}
+              {(toFiniteNumber(riskScore) ?? 0) >= 60 ? 'STEP_UP_MFA' : 'ALLOW_MONITORED'}
             </p>
             <p className="mt-2 text-xs text-slate-400">Never Trust, Always Verify</p>
           </div>
@@ -150,7 +151,9 @@ export default function ContinuousAuthenticationPage() {
                     Mouse Movement Velocity
                   </span>
                   <span className="font-mono text-cyan-200">
-                    {liveStatus?.behavior?.mouse_speed ? `${liveStatus.behavior.mouse_speed.toFixed(1)} px/s` : '420.0 px/s'}
+                    {toFiniteNumber(liveStatus?.behavior?.mouse_speed) !== null
+                      ? `${formatFixed(liveStatus?.behavior?.mouse_speed, 1)} px/s`
+                      : 'N/A'}
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -165,7 +168,9 @@ export default function ContinuousAuthenticationPage() {
                     Keystroke Cadence / Speed
                   </span>
                   <span className="font-mono text-emerald-200">
-                    {liveStatus?.behavior?.keystroke_speed ? `${liveStatus.behavior.keystroke_speed.toFixed(2)} chars/s` : '3.6 chars/s'}
+                    {toFiniteNumber(liveStatus?.behavior?.keystroke_speed) !== null
+                      ? `${formatFixed(liveStatus?.behavior?.keystroke_speed, 2)} chars/s`
+                      : 'N/A'}
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">

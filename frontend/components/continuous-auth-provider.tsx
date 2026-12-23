@@ -186,17 +186,27 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
 
   // 3. Continuous Collector Integration
   const handleScoreUpdate = useCallback((data: {
-    trust_score: number
-    risk_score: number
-    confidence_score: number
-    trust_level: string
-    risk_level: string
+    trust_score?: number | null
+    risk_score?: number | null
+    confidence_score?: number | null
+    trust_level?: string | null
+    risk_level?: string | null
   }) => {
-    setTrustScore(data.trust_score)
-    setRiskScore(data.risk_score)
-    setConfidenceScore(data.confidence_score)
-    setTrustLevel(data.trust_level)
-    setRiskLevel(data.risk_level)
+    if (typeof data.trust_score === 'number' && Number.isFinite(data.trust_score)) {
+      setTrustScore(data.trust_score)
+    }
+    if (typeof data.risk_score === 'number' && Number.isFinite(data.risk_score)) {
+      setRiskScore(data.risk_score)
+    }
+    if (typeof data.confidence_score === 'number' && Number.isFinite(data.confidence_score)) {
+      setConfidenceScore(data.confidence_score)
+    }
+    if (typeof data.trust_level === 'string' && data.trust_level) {
+      setTrustLevel(data.trust_level)
+    }
+    if (typeof data.risk_level === 'string' && data.risk_level) {
+      setRiskLevel(data.risk_level)
+    }
   }, [])
 
   const handleChallengeRequired = useCallback((details: { reason: string; risk_score: number }) => {

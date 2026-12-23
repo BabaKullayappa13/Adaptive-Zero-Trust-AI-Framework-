@@ -13,6 +13,7 @@ import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
 import { apiClient } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatFixed } from '@/lib/number-utils'
 
 const fetchReports = () => apiClient.getReports().then((res: any) => res.data)
 const fetchDocs = () => apiClient.getOpenApiSpec().then((res: any) => res.data)
@@ -475,7 +476,7 @@ export default function AdminSimulationPage() {
                       <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5">
                         <span className="text-slate-400 text-[11px] block">Evaluated Risk Score</span>
                         <p className="text-2xl font-bold font-mono text-amber-300 mt-1">
-                          {Number(simulationResult.risk_score ?? simulationResult.evaluated_risk ?? 0).toFixed(1)}{' '}
+                          {formatFixed(simulationResult.risk_score ?? simulationResult.evaluated_risk, 1)}{' '}
                           <span className="text-xs text-slate-500 font-sans">/ 100</span>
                         </p>
                         <span className="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 font-mono">
@@ -486,7 +487,7 @@ export default function AdminSimulationPage() {
                       <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5">
                         <span className="text-slate-400 text-[11px] block">Composite Trust Score</span>
                         <p className="text-2xl font-bold font-mono text-emerald-300 mt-1">
-                          {Number(simulationResult.trust_score ?? simulationResult.evaluated_trust ?? 0).toFixed(1)}{' '}
+                          {formatFixed(simulationResult.trust_score ?? simulationResult.evaluated_trust, 1)}{' '}
                           <span className="text-xs text-slate-500 font-sans">/ 100</span>
                         </p>
                         <span className="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 font-mono">
@@ -618,9 +619,9 @@ export default function AdminSimulationPage() {
                                 </span>
                               </td>
                               <td className="px-5 py-3 font-mono text-xs whitespace-nowrap">
-                                <span className="text-amber-300">{Number(h.risk_score).toFixed(0)}</span>
+                                <span className="text-amber-300">{formatFixed(h.risk_score, 0)}</span>
                                 <span className="text-slate-500"> / </span>
-                                <span className="text-cyan-300">{Number(h.trust_score).toFixed(0)}</span>
+                                <span className="text-cyan-300">{formatFixed(h.trust_score, 0)}</span>
                               </td>
                               <td className="px-5 py-3 font-mono text-[10px] text-cyan-300 whitespace-nowrap">
                                 {h.enforcement_action}

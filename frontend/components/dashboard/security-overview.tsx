@@ -83,7 +83,8 @@ export function SecurityStatusBadge({ status }: { status: string }) {
 }
 
 export function RiskScoreGauge({ score }: { score: number }) {
-  const normalized = Math.max(0, Math.min(100, score))
+  const numericScore = typeof score === 'number' && Number.isFinite(score) ? score : 0
+  const normalized = Math.max(0, Math.min(100, numericScore))
   const classification = normalized >= 80 ? 'CRITICAL' : normalized >= 60 ? 'HIGH' : normalized >= 30 ? 'MEDIUM' : 'LOW'
   const stroke = classification === 'CRITICAL' ? '#fb7185' : classification === 'HIGH' ? '#fbbf24' : classification === 'MEDIUM' ? '#38bdf8' : '#34d399'
   const circumference = 2 * Math.PI * 58
@@ -298,20 +299,24 @@ export default function SecurityOverview({
           <div className="mt-8 flex flex-col items-center gap-8 sm:flex-row">
             <RiskScoreGauge score={score} />
             <div className="grid flex-1 grid-cols-2 gap-x-8 gap-y-5 sm:grid-cols-2">
-              {factors.map(([name, value]) => (
+              {factors.map(([name, value]) => {
+                const numericVal = typeof value === 'number' && Number.isFinite(value) ? value : Number(value)
+                const safePct = Number.isFinite(numericVal) ? Math.min(100, Math.max(0, Math.round(numericVal))) : 0
+                return (
                 <div key={name}>
                   <div className="flex justify-between gap-3 text-xs">
                     <span className="capitalize text-slate-400">{name.replace(/_/g, ' ')}</span>
-                    <span className="font-mono text-slate-200">{Math.round(Number(value))}%</span>
+                    <span className="font-mono text-slate-200">{safePct}%</span>
                   </div>
                   <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
                     <div
                       className="h-full rounded-full bg-cyan-300"
-                      style={{ width: `${Math.min(100, Math.max(0, Number(value)))}%` }}
+                      style={{ width: `${safePct}%` }}
                     />
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         </article>

@@ -11,6 +11,7 @@ import Navbar from '@/components/navbar'
 import { useAuthStore } from '@/lib/auth-store'
 import { useContinuousAuth } from '@/components/continuous-auth-provider'
 import { apiClient } from '@/lib/api'
+import { formatRounded } from '@/lib/number-utils'
 
 export default function UserXAIPage() {
   const { user, logout, loadUser } = useAuthStore()
@@ -309,7 +310,7 @@ export default function UserXAIPage() {
                             </span>
                           </td>
                           <td className="px-5 py-3.5 font-mono font-semibold text-amber-300">
-                            {Math.round(rec.risk_score)}/100 ({Math.round(rec.confidence_score)}%)
+                            {formatRounded(rec.risk_score)}/100 ({formatRounded(rec.confidence_score)}%)
                           </td>
                           <td className="px-5 py-3.5 whitespace-nowrap">
                             <span

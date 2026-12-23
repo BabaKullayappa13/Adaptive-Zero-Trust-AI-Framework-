@@ -7,6 +7,7 @@ import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatFixed } from '@/lib/number-utils'
 
 export default function AdminSecurityPage() {
   const [sessions, setSessions] = useState<any[]>([])
@@ -120,8 +121,8 @@ export default function AdminSecurityPage() {
                         <tr key={s.session_id} className="hover:bg-white/[.02]">
                           <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">#{s.session_id}</td>
                           <td className="px-5 py-3.5 font-semibold text-slate-200">{s.email}</td>
-                          <td className="px-5 py-3.5 font-mono text-emerald-300">{Number(s.trust_score || 50).toFixed(1)}/100</td>
-                          <td className="px-5 py-3.5 font-mono text-amber-300">{Number(s.risk_score || 50).toFixed(1)}/100</td>
+                          <td className="px-5 py-3.5 font-mono text-emerald-300">{formatFixed(s.trust_score, 1)}/100</td>
+                          <td className="px-5 py-3.5 font-mono text-amber-300">{formatFixed(s.risk_score, 1)}/100</td>
                           <td className="px-5 py-3.5">
                             <span className={`rounded-full px-2.5 py-0.5 font-semibold ${
                               s.is_active ? 'bg-emerald-400/10 text-emerald-300' : 'bg-rose-400/10 text-rose-300'

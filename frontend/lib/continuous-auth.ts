@@ -86,15 +86,18 @@ export class ContinuousBehaviorCollector {
       keystrokeVariance = intervals.reduce((acc, val) => acc + Math.pow(val - meanInterval, 2), 0) / intervals.length
     }
 
+    const safeFixed = (val: number, decimals: number) =>
+      Number.isFinite(val) ? Number(val.toFixed(decimals)) : 0
+
     return {
-      keystroke_speed: Math.min(15.0, Number(keystrokeSpeed.toFixed(2))),
-      keystroke_variance: Number(keystrokeVariance.toFixed(4)),
-      mouse_speed: Math.min(2000.0, Number(mouseSpeed.toFixed(1))),
-      mouse_distance: Math.min(5000.0, Number(this.totalMouseDistance.toFixed(1))),
+      keystroke_speed: Math.min(15.0, safeFixed(keystrokeSpeed, 2)),
+      keystroke_variance: safeFixed(keystrokeVariance, 4),
+      mouse_speed: Math.min(2000.0, safeFixed(mouseSpeed, 1)),
+      mouse_distance: Math.min(5000.0, safeFixed(this.totalMouseDistance, 1)),
       click_count: Math.max(1, this.clickCount),
       scroll_count: this.scrollCount,
       idle_seconds: idleSeconds,
-      session_duration_minutes: Number(sessionDurationMins.toFixed(1)),
+      session_duration_minutes: safeFixed(sessionDurationMins, 1),
     }
   }
 
@@ -178,15 +181,18 @@ export class ContinuousBehaviorCollector {
       keystrokeVariance = intervals.reduce((acc, val) => acc + Math.pow(val - meanInterval, 2), 0) / intervals.length
     }
 
+    const safeFixed = (val: number, decimals: number) =>
+      Number.isFinite(val) ? Number(val.toFixed(decimals)) : 0
+
     const telemetry: BehavioralTelemetry = {
-      keystroke_speed: Math.min(15.0, Number(keystrokeSpeed.toFixed(2))),
-      keystroke_variance: Number(keystrokeVariance.toFixed(4)),
-      mouse_speed: Math.min(2000.0, Number(mouseSpeed.toFixed(1))),
-      mouse_distance: Math.min(5000.0, Number(this.totalMouseDistance.toFixed(1))),
+      keystroke_speed: Math.min(15.0, safeFixed(keystrokeSpeed, 2)),
+      keystroke_variance: safeFixed(keystrokeVariance, 4),
+      mouse_speed: Math.min(2000.0, safeFixed(mouseSpeed, 1)),
+      mouse_distance: Math.min(5000.0, safeFixed(this.totalMouseDistance, 1)),
       click_count: this.clickCount,
       scroll_count: this.scrollCount,
       idle_seconds: idleSeconds,
-      session_duration_minutes: Number(sessionDurationMins.toFixed(1)),
+      session_duration_minutes: safeFixed(sessionDurationMins, 1),
     }
 
     // Reset periodic counters

@@ -7,6 +7,7 @@ import AdminHeader from '@/components/admin/admin-header'
 import AdminSessionGuard from '@/components/admin-session-guard'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatFixed, formatPercent } from '@/lib/number-utils'
 
 export default function AdminFederatedLearningPage() {
   const [history, setHistory] = useState<any[]>([])
@@ -123,10 +124,10 @@ export default function AdminFederatedLearningPage() {
                       <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">Round #{r.round_number ?? idx + 1}</td>
                       <td className="px-5 py-3.5 font-mono text-slate-200">{r.model_version || 'N/A'}</td>
                       <td className="px-5 py-3.5 font-mono text-emerald-300">
-                        {typeof r.global_accuracy === 'number' ? `${(r.global_accuracy * 100).toFixed(2)}%` : 'N/A'}
+                        {formatPercent(r.global_accuracy, 2, 'N/A', true)}
                       </td>
                       <td className="px-5 py-3.5 font-mono text-slate-400">
-                        {typeof r.global_loss === 'number' ? r.global_loss.toFixed(4) : 'N/A'}
+                        {formatFixed(r.global_loss, 4)}
                       </td>
                       <td className="px-5 py-3.5 text-slate-300">{r.total_participants || 0} Nodes</td>
                       <td className="px-5 py-3.5">

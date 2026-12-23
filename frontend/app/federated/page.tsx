@@ -11,6 +11,7 @@ import Navbar from '@/components/navbar'
 import { useAuthStore } from '@/lib/auth-store'
 import { apiClient } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatFixed, formatPercent } from '@/lib/number-utils'
 
 export default function FederatedLearningPage() {
   const { user, logout, loadUser } = useAuthStore()
@@ -207,13 +208,13 @@ export default function FederatedLearningPage() {
               <div className="rounded-xl border border-white/5 bg-slate-900/60 p-3">
                 <span className="text-slate-400 uppercase text-[10px] font-semibold">Global Accuracy:</span>
                 <p className="mt-1 font-mono font-bold text-emerald-300">
-                  {(lastRoundResult.global_accuracy * 100).toFixed(2)}%
+                  {formatPercent(lastRoundResult.global_accuracy, 2, 'N/A', true)}
                 </p>
               </div>
               <div className="rounded-xl border border-white/5 bg-slate-900/60 p-3">
                 <span className="text-slate-400 uppercase text-[10px] font-semibold">Global Loss:</span>
                 <p className="mt-1 font-mono font-bold text-amber-300">
-                  {lastRoundResult.global_loss.toFixed(4)}
+                  {formatFixed(lastRoundResult.global_loss, 4)}
                 </p>
               </div>
               <div className="rounded-xl border border-white/5 bg-slate-900/60 p-3">
@@ -223,17 +224,17 @@ export default function FederatedLearningPage() {
             </div>
 
             {/* Local Client Performance Breakdown */}
-            {lastRoundResult.client_metrics && (
+            {Array.isArray(lastRoundResult.client_metrics) && lastRoundResult.client_metrics.length > 0 && (
               <div className="space-y-2 pt-2">
                 <p className="text-xs font-semibold uppercase text-slate-400">Local vs Global Client Performance:</p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 text-xs">
-                  {lastRoundResult.client_metrics.map((cm: any) => (
-                    <div key={cm.client_id} className="rounded-lg border border-white/10 bg-slate-900/80 p-2.5">
+                  {lastRoundResult.client_metrics.map((cm: any, idx: number) => (
+                    <div key={cm.client_id ?? idx} className="rounded-lg border border-white/10 bg-slate-900/80 p-2.5">
                       <div className="flex items-center justify-between font-semibold text-slate-200">
-                        <span>{cm.client_name || cm.client_id}</span>
-                        <span className="font-mono text-cyan-300">{(cm.local_accuracy * 100).toFixed(1)}%</span>
+                        <span>{cm.client_name || cm.client_id || `Client ${idx + 1}`}</span>
+                        <span className="font-mono text-cyan-300">{formatPercent(cm.local_accuracy, 1, 'N/A', true)}</span>
                       </div>
-                      <p className="text-[10px] text-slate-400 mt-1">Loss: {cm.local_loss.toFixed(4)} &middot; {cm.samples} samples</p>
+                      <p className="text-[10px] text-slate-400 mt-1">Loss: {formatFixed(cm.local_loss, 4)} &middot; {cm.samples ?? 0} samples</p>
                     </div>
                   ))}
                 </div>
@@ -272,11 +273,11 @@ export default function FederatedLearningPage() {
                   history.map((r) => (
                     <tr key={r.round_id} className="hover:bg-white/[.02] transition-colors">
                       <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">#{r.round_number}</td>
-                      <td className="px-5 py-3.5 font-mono text-slate-200">{r.model_version}</td>
+                      <td className="px-5 py-3.5 font-mono text-slate-200">{r.model_version || 'N/A'}</td>
                       <td className="px-5 py-3.5 font-mono font-bold text-emerald-300">
-                        {(r.global_accuracy * 100).toFixed(2)}%
+                        {formatPercent(r.global_accuracy, 2, 'N/A', true)}
                       </td>
-                      <td className="px-5 py-3.5 font-mono text-slate-300">{r.global_loss.toFixed(4)}</td>
+                      <td className="px-5 py-3.5 font-mono text-slate-300">{formatFixed(r.global_loss, 4)}</td>
                       <td className="px-5 py-3.5 text-slate-300">{r.total_participants || 4} Clients</td>
                       <td className="px-5 py-3.5">
                         <span className="rounded-full bg-emerald-400/10 px-2.5 py-0.5 text-emerald-300 font-semibold">
