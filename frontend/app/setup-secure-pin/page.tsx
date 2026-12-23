@@ -2,7 +2,7 @@
 
 import { useState, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, Lock, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Clock, Eye, EyeOff, KeyRound, Lock, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
@@ -11,7 +11,7 @@ function SetupSecurePinContent() {
   const searchParams = useSearchParams()
   const initialEmail = searchParams.get('email') || ''
 
-  const { setupSecurePin, isLoading } = useAuthStore()
+  const { setupSecurePin, requestPinSetupToken, getSecurePinStatus, accessToken, isLoading } = useAuthStore()
 
   const [email, setEmail] = useState(initialEmail)
   const [pin, setPin] = useState('')
@@ -21,11 +21,76 @@ function SetupSecurePinContent() {
   const [localSuccess, setLocalSuccess] = useState('')
   const [pinWarning, setPinWarning] = useState('')
 
+  const [needsFreshToken, setNeedsFreshToken] = useState(false)
+  const [recoveryPassword, setRecoveryPassword] = useState('')
+  const [requestingToken, setRequestingToken] = useState(false)
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<string | null>(null)
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null)
+  const [enrollmentExpiresAt, setEnrollmentExpiresAt] = useState<string | null>(null)
+
   useEffect(() => {
     setPin('')
     setConfirmPin('')
-    if (initialEmail) setEmail(initialEmail)
-  }, [initialEmail])
+    if (typeof window !== 'undefined') {
+      const storedEmail = sessionStorage.getItem('azt_pin_setup_email')
+      const resolvedEmail = initialEmail || storedEmail || ''
+      if (resolvedEmail) setEmail(resolvedEmail)
+      const tok = sessionStorage.getItem('azt_pin_setup_token')
+      const exp = sessionStorage.getItem('azt_pin_setup_expires_at')
+      setTokenExpiresAt(exp)
+      if (!tok && !accessToken) {
+        setNeedsFreshToken(true)
+      }
+    } else if (initialEmail) {
+      setEmail(initialEmail)
+    }
+  }, [initialEmail, accessToken])
+
+  // Track 15-minute PIN setup token countdown cleanly
+  useEffect(() => {
+    if (!tokenExpiresAt) {
+      setRemainingSeconds(null)
+      return
+    }
+    const updateCountdown = () => {
+      const ms = new Date(tokenExpiresAt).getTime() - Date.now()
+      if (!Number.isFinite(ms)) {
+        setRemainingSeconds(null)
+        return
+      }
+      const secs = Math.max(0, Math.floor(ms / 1000))
+      setRemainingSeconds(secs)
+      if (secs === 0 && !accessToken) {
+        sessionStorage.removeItem('azt_pin_setup_token')
+        sessionStorage.removeItem('azt_pin_setup_expires_at')
+        setNeedsFreshToken(true)
+        setLocalError('Setup PIN token has expired (15-minute validity). Your 6-month enrollment window remains active — request a fresh setup token below.')
+      }
+    }
+    updateCountdown()
+    const timer = setInterval(updateCountdown, 1000)
+    return () => clearInterval(timer)
+  }, [tokenExpiresAt, accessToken])
+
+  // Check account enrollment status if email is known
+  useEffect(() => {
+    const trimmed = email.trim()
+    if (!trimmed || !trimmed.includes('@')) return
+    let active = true
+    void getSecurePinStatus(trimmed).then((st) => {
+      if (!active || !st?.exists) return
+      if (st.pin_enrollment_expires_at) {
+        setEnrollmentExpiresAt(st.pin_enrollment_expires_at)
+      }
+      if (st.secure_pin_configured) {
+        setLocalSuccess('Secure PIN is already configured for this account. Redirecting to login...')
+        setTimeout(() => router.replace('/auth/login'), 1500)
+      } else if (st.pin_enrollment_eligible === false) {
+        setLocalError('Your 6-month PIN enrollment eligibility window has expired. Please contact an administrator.')
+      }
+    })
+    return () => { active = false }
+  }, [email, getSecurePinStatus, router])
 
   // Real-time weak pattern detection
   useEffect(() => {
@@ -48,6 +113,33 @@ function SetupSecurePinContent() {
     }
     setPinWarning('')
   }, [pin])
+
+  const handleRequestFreshToken = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setLocalError('')
+    setLocalSuccess('')
+    if (!email.trim()) {
+      setLocalError('Please enter your account email address.')
+      return
+    }
+    if (!accessToken && !recoveryPassword) {
+      setLocalError('Please enter your account password to verify your identity.')
+      return
+    }
+    setRequestingToken(true)
+    try {
+      const res = await requestPinSetupToken(email.trim(), recoveryPassword || undefined)
+      setRecoveryPassword('')
+      setNeedsFreshToken(false)
+      setTokenExpiresAt(res.pin_setup_expires_at || null)
+      if (res.pin_enrollment_expires_at) setEnrollmentExpiresAt(res.pin_enrollment_expires_at)
+      setLocalSuccess('Fresh 15-minute PIN setup token issued. You can now configure your 6-digit Secure PIN.')
+    } catch (err: any) {
+      setLocalError(err.message || 'Unable to issue a fresh PIN setup token.')
+    } finally {
+      setRequestingToken(false)
+    }
+  }
 
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -81,8 +173,19 @@ function SetupSecurePinContent() {
         router.replace('/auth/login')
       }, 1800)
     } catch (err: any) {
-      setLocalError(err.message || 'Failed to configure Secure PIN.')
+      const msg = err.message || 'Failed to configure Secure PIN.'
+      setLocalError(msg)
+      if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('request a fresh') || msg.toLowerCase().includes('authorization required')) {
+        setNeedsFreshToken(true)
+        setTokenExpiresAt(null)
+      }
     }
+  }
+
+  const formatCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60)
+    const s = secs % 60
+    return `${m}:${String(s).padStart(2, '0')}`
   }
 
   return (
@@ -140,6 +243,17 @@ function SetupSecurePinContent() {
               <p className="mt-1 text-xs text-slate-400">
                 Create your 6-digit numeric security PIN for MFA access
               </p>
+              {remainingSeconds !== null && !needsFreshToken && (
+                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-cyan-400/25 bg-cyan-400/10 px-3 py-1 text-[11px] font-medium text-cyan-200">
+                  <Clock className="size-3 text-cyan-300" />
+                  <span>Setup token expires in <span className="font-mono font-semibold">{formatCountdown(remainingSeconds)}</span></span>
+                </div>
+              )}
+              {enrollmentExpiresAt && (
+                <p className="mt-1.5 text-[11px] text-slate-500">
+                  6-month enrollment eligibility active until {new Date(enrollmentExpiresAt).toLocaleDateString()}
+                </p>
+              )}
             </div>
 
             {localError && (
@@ -161,6 +275,64 @@ function SetupSecurePinContent() {
                 <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
                 <span>{localSuccess}</span>
               </div>
+            )}
+
+            {needsFreshToken && !accessToken && (
+              <form onSubmit={handleRequestFreshToken} className="mb-5 space-y-3 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4">
+                <div className="flex items-start gap-2.5 text-xs text-amber-200">
+                  <Clock className="mt-0.5 size-4 shrink-0 text-amber-400" />
+                  <div>
+                    <p className="font-semibold">Fresh 15-Minute Setup Token Required</p>
+                    <p className="mt-0.5 text-[11px] text-slate-300">
+                      Each PIN setup token expires after 15 minutes for security, while your 6-month enrollment window remains valid. Verify your password to generate a new setup token.
+                    </p>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                    Account Email
+                  </label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="operator@zerotrust.ai"
+                    required
+                    className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                    Account Password
+                  </label>
+                  <input
+                    type="password"
+                    value={recoveryPassword}
+                    onChange={(e) => setRecoveryPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    required
+                    className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={requestingToken}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/40 bg-cyan-400/15 py-2.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-400/25 disabled:opacity-50"
+                >
+                  {requestingToken ? (
+                    <>
+                      <RefreshCw className="size-3.5 animate-spin" />
+                      Issuing Fresh Setup Token...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="size-3.5" />
+                      Request Fresh 15-Minute Setup Token
+                    </>
+                  )}
+                </button>
+              </form>
             )}
 
             <form onSubmit={handleSetup} className="space-y-4">

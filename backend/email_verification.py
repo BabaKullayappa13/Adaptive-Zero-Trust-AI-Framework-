@@ -41,12 +41,22 @@ class EmailVerificationService:
             async with await self.db_connect() as conn:
                 # Find valid token
                 result = await conn.execute(
-                    """SELECT email FROM email_verification_tokens
+                    """SELECT email, expires_at FROM email_verification_tokens
                        WHERE user_id = %s AND token_hash = %s 
-                       AND expires_at > NOW() AND verified_at IS NULL""",
+                       AND verified_at IS NULL
+                       ORDER BY created_at DESC LIMIT 1""",
                     (user_id, token_hash)
                 )
                 token_record = await result.fetchone()
+                if token_record:
+                    from datetime import datetime as _dt, timezone as _tz
+                    exp_raw = token_record[1]
+                    exp_dt = _dt.fromisoformat(exp_raw.replace("Z", "+00:00")) if isinstance(exp_raw, str) else exp_raw
+                    if exp_dt is not None:
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=_tz.utc)
+                        if exp_dt <= _dt.now(_tz.utc):
+                            token_record = None
                 
                 if not token_record:
                     return False

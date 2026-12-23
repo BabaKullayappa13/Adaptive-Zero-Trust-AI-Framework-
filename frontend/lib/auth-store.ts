@@ -74,7 +74,8 @@ interface AuthState {
   checkVerification: (email: string) => Promise<{ status: string; email_verified: boolean; secure_pin_configured: boolean; message?: string }>
   resendEmailVerification: (email: string) => Promise<any>
   setupSecurePin: (email: string, secretPin: string, confirmPin: string) => Promise<any>
-  getSecurePinStatus: (email: string) => Promise<{ exists: boolean; secure_pin_configured: boolean; email_verified: boolean }>
+  requestPinSetupToken: (email: string, password?: string) => Promise<any>
+  getSecurePinStatus: (email: string) => Promise<{ exists: boolean; secure_pin_configured: boolean; email_verified: boolean; pin_enrollment_eligible?: boolean; pin_enrollment_expires_at?: string | null }>
 
   // Multi-Factor Authentication Progression
   login: (email: string, password: string, secretPin?: string, totpCode?: string, telemetry?: Record<string, any>) => Promise<LoginResult>
@@ -187,6 +188,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       if (typeof window !== 'undefined' && data.pin_setup_token) {
         sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
+        sessionStorage.setItem('azt_pin_setup_email', email.trim().toLowerCase())
+        if (data.pin_setup_expires_at) {
+          sessionStorage.setItem('azt_pin_setup_expires_at', data.pin_setup_expires_at)
+        }
       }
       set({ isLoading: false })
       return data
@@ -242,10 +247,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       })
       const data = await readApiResponse<Record<string, any>>(res)
       if (!res.ok) {
+        if (res.status === 401 && typeof window !== 'undefined') {
+          sessionStorage.removeItem('azt_pin_setup_token')
+          sessionStorage.removeItem('azt_pin_setup_expires_at')
+        }
         throw new Error(data.detail || 'Secure PIN setup failed')
       }
       if (typeof window !== 'undefined') {
         sessionStorage.removeItem('azt_pin_setup_token')
+        sessionStorage.removeItem('azt_pin_setup_expires_at')
+        sessionStorage.removeItem('azt_pin_setup_email')
       }
       set({ isLoading: false })
       return data
@@ -255,13 +266,48 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
+  requestPinSetupToken: async (email: string, password?: string) => {
+    set({ isLoading: true, error: null })
+    try {
+      const accessToken = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (accessToken) {
+        headers['Authorization'] = `Bearer ${accessToken}`
+      }
+      const res = await fetch('/api/auth/request-pin-setup-token', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          email: email.trim(),
+          password: password || undefined
+        })
+      })
+      const data = await readApiResponse<Record<string, any>>(res)
+      if (!res.ok) {
+        throw new Error(data.detail || 'Failed to issue a fresh PIN setup token')
+      }
+      if (typeof window !== 'undefined' && data.pin_setup_token) {
+        sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
+        sessionStorage.setItem('azt_pin_setup_email', email.trim().toLowerCase())
+        if (data.pin_setup_expires_at) {
+          sessionStorage.setItem('azt_pin_setup_expires_at', data.pin_setup_expires_at)
+        }
+      }
+      set({ isLoading: false })
+      return data
+    } catch (err: any) {
+      set({ isLoading: false, error: err.message || 'Failed to request fresh setup token' })
+      throw err
+    }
+  },
+
   getSecurePinStatus: async (email: string) => {
     try {
       const res = await fetch(`/api/auth/secure-pin-status?email=${encodeURIComponent(email.trim())}`)
-      if (!res.ok) return { exists: false, secure_pin_configured: false, email_verified: false }
+      if (!res.ok) return { exists: false, secure_pin_configured: false, email_verified: false, pin_enrollment_eligible: false }
       return await readApiResponse(res)
     } catch {
-      return { exists: false, secure_pin_configured: false, email_verified: false }
+      return { exists: false, secure_pin_configured: false, email_verified: false, pin_enrollment_eligible: false }
     }
   },
 
@@ -323,7 +369,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         localStorage.setItem(USER_KEY, JSON.stringify(user))
         if (sessionId) localStorage.setItem(SESSION_KEY, String(sessionId))
         sessionStorage.removeItem('azt_challenge_token')
-        document.cookie = `access_token=${token}; path=/; max-age=3600; SameSite=Lax`
+        const secureAttr = window.location.protocol === 'https:' ? '; Secure' : ''
+        document.cookie = `access_token=${token}; path=/; max-age=3600; SameSite=Lax${secureAttr}`
       }
 
       set({
@@ -380,7 +427,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const cToken = data.challenge_token || null
         if (typeof window !== 'undefined') {
           if (cToken) sessionStorage.setItem('azt_challenge_token', cToken)
-          if (data.pin_setup_token) sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
+          if (data.pin_setup_token) {
+            sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
+            sessionStorage.setItem('azt_pin_setup_email', email.trim().toLowerCase())
+          }
+          if (data.pin_setup_expires_at) {
+            sessionStorage.setItem('azt_pin_setup_expires_at', data.pin_setup_expires_at)
+          }
         }
         set({ isLoading: false, challengeToken: cToken })
         return data as LoginResult
@@ -395,7 +448,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         if (data.refresh_token) localStorage.setItem(REFRESH_KEY, data.refresh_token)
         localStorage.setItem(USER_KEY, JSON.stringify(user))
         if (sessionId) localStorage.setItem(SESSION_KEY, String(sessionId))
-        document.cookie = `access_token=${token}; path=/; max-age=3600; SameSite=Lax`
+        const secureAttr = window.location.protocol === 'https:' ? '; Secure' : ''
+        document.cookie = `access_token=${token}; path=/; max-age=3600; SameSite=Lax${secureAttr}`
       }
 
       set({
@@ -443,7 +497,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         if (data.refresh_token) localStorage.setItem(REFRESH_KEY, data.refresh_token)
         localStorage.setItem(USER_KEY, JSON.stringify(user))
         if (sessionId) localStorage.setItem(SESSION_KEY, String(sessionId))
-        document.cookie = `access_token=${token}; path=/; max-age=3600; SameSite=Lax`
+        sessionStorage.removeItem('azt_challenge_token')
+        const secureAttr = window.location.protocol === 'https:' ? '; Secure' : ''
+        document.cookie = `access_token=${token}; path=/; max-age=3600; SameSite=Lax${secureAttr}`
       }
 
       set({
@@ -541,7 +597,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       localStorage.removeItem(REFRESH_KEY)
       localStorage.removeItem(USER_KEY)
       localStorage.removeItem(SESSION_KEY)
-      document.cookie = 'access_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+      sessionStorage.removeItem('azt_challenge_token')
+      sessionStorage.removeItem('azt_pin_setup_token')
+      sessionStorage.removeItem('azt_pin_setup_expires_at')
+      sessionStorage.removeItem('azt_pin_setup_email')
+      const secureAttr = window.location.protocol === 'https:' ? '; Secure' : ''
+      document.cookie = `access_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secureAttr}`
     }
 
     set({

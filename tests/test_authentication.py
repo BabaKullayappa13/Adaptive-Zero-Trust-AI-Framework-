@@ -340,3 +340,209 @@ async def test_auth_refresh_token_rotation():
         # Invalid token rejection
         bad_res = await client.post("/api/auth/refresh", json={"refresh_token": "invalid.corrupt.token"})
         assert bad_res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_pin_setup_token_15min_expiry_and_fresh_recovery():
+    """Verify 15-min PIN_SETUP token parity, expired rejection, fresh token request, and single-use revocation"""
+    import httpx
+    from datetime import datetime, timedelta, timezone
+    from main import app
+    from database import db_manager
+    from security import create_challenge_token, decode_token
+
+    await db_manager.initialize()
+    test_uid = str(uuid.uuid4())
+    test_email = f"pinsetup-{test_uid[:8]}@zerotrust.com"
+    test_pwd = "StrongPinSetupPwd#2026"
+
+    async with db_manager.get_connection() as conn:
+        await conn.execute(
+            """INSERT INTO users
+               (id, email, password_hash, name, role, is_active, email_verified, email_verified_at, secure_pin_configured, created_at)
+               VALUES (%s, %s, %s, 'Pin Test Operator', 'operator', TRUE, TRUE, NOW(), FALSE, NOW())""",
+            (test_uid, test_email, hash_password(test_pwd)),
+        )
+        await conn.commit()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1. Login Step 1 issues a dedicated 15-minute PIN_SETUP token separate from 5-min MFA challenge_token
+        login_res = await client.post("/api/auth/login", json={"email": test_email, "password": test_pwd})
+        assert login_res.status_code == 200
+        l_data = login_res.json()
+        assert l_data["status"] == "MFA_REQUIRED"
+        assert l_data["secure_pin_configured"] is False
+        assert l_data["pin_setup_expires_in_seconds"] == 900
+        assert l_data["pin_enrollment_eligible"] is True
+        first_setup_tok = l_data["pin_setup_token"]
+        assert first_setup_tok and first_setup_tok != l_data["challenge_token"]
+
+        decoded_setup = decode_token(first_setup_tok, expected_type="challenge")
+        assert decoded_setup["challenge_type"] == "PIN_SETUP"
+        assert int(decoded_setup["exp"] - decoded_setup["iat"]) == 900
+
+        # 2. Expired PIN_SETUP token must return explicit 401 expiry message
+        expired_cid = str(uuid.uuid4())
+        expired_dt = datetime.now(timezone.utc) - timedelta(minutes=2)
+        async with db_manager.get_connection() as conn:
+            await conn.execute(
+                """INSERT INTO mfa_challenges
+                   (id, user_id, challenge_type, expires_at, attempt_count, max_attempts, status, created_at)
+                   VALUES (%s, %s, 'PIN_SETUP', %s, 0, 5, 'PENDING', NOW())""",
+                (expired_cid, test_uid, expired_dt),
+            )
+            await conn.commit()
+
+        expired_tok = create_challenge_token(
+            user_id=test_uid,
+            email=test_email,
+            challenge_id=expired_cid,
+            challenge_type="PIN_SETUP",
+            expires_delta=timedelta(minutes=-2),
+        )
+        exp_res = await client.post(
+            "/api/auth/setup-secure-pin",
+            json={
+                "email": test_email,
+                "secret_pin": "849271",
+                "confirm_pin": "849271",
+                "challenge_token": expired_tok,
+            },
+        )
+        assert exp_res.status_code == 401
+        assert "expired" in exp_res.json()["detail"].lower()
+
+        # 3. Wrong password cannot request a fresh PIN setup token
+        bad_req = await client.post(
+            "/api/auth/request-pin-setup-token",
+            json={"email": test_email, "password": "WrongPassword!123"},
+        )
+        assert bad_req.status_code == 401
+
+        # 4. Valid password issues fresh 15-min token and revokes the previous pending setup token
+        fresh_req = await client.post(
+            "/api/auth/request-pin-setup-token",
+            json={"email": test_email, "password": test_pwd},
+        )
+        assert fresh_req.status_code == 200
+        fresh_data = fresh_req.json()
+        assert fresh_data["pin_setup_expires_in_seconds"] == 900
+        fresh_tok = fresh_data["pin_setup_token"]
+        assert fresh_tok
+
+        # Replay of superseded first setup token is rejected
+        superseded_res = await client.post(
+            "/api/auth/setup-secure-pin",
+            json={
+                "email": test_email,
+                "secret_pin": "849271",
+                "confirm_pin": "849271",
+                "challenge_token": first_setup_tok,
+            },
+        )
+        assert superseded_res.status_code == 401
+
+        # 5. Fresh token completes setup cleanly, and cannot be replayed afterward
+        ok_res = await client.post(
+            "/api/auth/setup-secure-pin",
+            json={
+                "email": test_email,
+                "secret_pin": "849271",
+                "confirm_pin": "849271",
+                "challenge_token": fresh_tok,
+            },
+        )
+        assert ok_res.status_code == 200
+        assert ok_res.json()["secure_pin_configured"] is True
+
+        replay_ok = await client.post(
+            "/api/auth/setup-secure-pin",
+            json={
+                "email": test_email,
+                "secret_pin": "951753",
+                "confirm_pin": "951753",
+                "challenge_token": fresh_tok,
+            },
+        )
+        assert replay_ok.status_code in (400, 401)
+
+
+@pytest.mark.asyncio
+async def test_pin_enrollment_six_month_window_and_mfa_expiry():
+    """Verify 6-month (180-day) PIN enrollment eligibility window and login-mfa-complete expiry rejection"""
+    import httpx
+    from datetime import datetime, timedelta, timezone
+    from main import app
+    from database import db_manager
+    from security import create_challenge_token
+
+    await db_manager.initialize()
+    test_uid = str(uuid.uuid4())
+    test_email = f"window180-{test_uid[:8]}@zerotrust.com"
+    test_pwd = "WindowSixMonthPwd#2026"
+    day_179 = datetime.now(timezone.utc) - timedelta(days=179)
+
+    async with db_manager.get_connection() as conn:
+        await conn.execute(
+            """INSERT INTO users
+               (id, email, password_hash, name, role, is_active, email_verified, email_verified_at, secure_pin_configured, created_at)
+               VALUES (%s, %s, %s, 'Window User', 'operator', TRUE, TRUE, %s, FALSE, %s)""",
+            (test_uid, test_email, hash_password(test_pwd), day_179, day_179),
+        )
+        await conn.commit()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Day 179: still inside 6-month enrollment window
+        st_179 = await client.get(f"/api/auth/secure-pin-status?email={test_email}")
+        assert st_179.status_code == 200
+        assert st_179.json()["pin_enrollment_eligible"] is True
+
+        req_179 = await client.post(
+            "/api/auth/request-pin-setup-token",
+            json={"email": test_email, "password": test_pwd},
+        )
+        assert req_179.status_code == 200
+
+        # Day 181: outside 6-month enrollment window -> rejected with 403
+        day_181 = datetime.now(timezone.utc) - timedelta(days=181)
+        async with db_manager.get_connection() as conn:
+            await conn.execute(
+                "UPDATE users SET email_verified_at = %s, created_at = %s WHERE id = %s",
+                (day_181, day_181, test_uid),
+            )
+            await conn.commit()
+
+        st_181 = await client.get(f"/api/auth/secure-pin-status?email={test_email}")
+        assert st_181.status_code == 200
+        assert st_181.json()["pin_enrollment_eligible"] is False
+
+        req_181 = await client.post(
+            "/api/auth/request-pin-setup-token",
+            json={"email": test_email, "password": test_pwd},
+        )
+        assert req_181.status_code == 403
+
+        # Verify login-mfa-complete rejects DB-expired MFA challenges
+        exp_cid = str(uuid.uuid4())
+        async with db_manager.get_connection() as conn:
+            await conn.execute(
+                """INSERT INTO mfa_challenges
+                   (id, user_id, challenge_type, expires_at, attempt_count, max_attempts, status, created_at)
+                   VALUES (%s, %s, 'MFA_SECURE_PIN', %s, 0, 5, 'PENDING', NOW())""",
+                (exp_cid, test_uid, datetime.now(timezone.utc) - timedelta(minutes=1)),
+            )
+            await conn.commit()
+
+        valid_jwt_exp_db = create_challenge_token(
+            user_id=test_uid,
+            email=test_email,
+            challenge_id=exp_cid,
+            challenge_type="MFA_SECURE_PIN",
+        )
+        mfa_res = await client.post(
+            "/api/auth/login-mfa-complete",
+            json={"email": test_email, "challenge_token": valid_jwt_exp_db, "secret_pin": "849271"},
+        )
+        assert mfa_res.status_code == 401

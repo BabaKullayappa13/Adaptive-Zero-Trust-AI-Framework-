@@ -22,3 +22,27 @@ services:
         value: production
       - key: PYTHON_VERSION
         value: 3.11.9
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ADMIN_ACCESS_KEY
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true
+      - key: NEON_AUTH_URL
+        sync: false
+      - key: NEON_AUTH_ISSUER
+        sync: false
+      - key: PIN_SETUP_TOKEN_EXPIRE_MINUTES
+        value: "15"
+      - key: PIN_ENROLLMENT_WINDOW_DAYS
+        value: "180"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM_EMAIL
+        sync: false

@@ -18,10 +18,10 @@ export function getApiErrorMessage(error: unknown, fallback = 'The security serv
 }
 
 const RAW_PUBLIC_API_URL = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '')
-const IS_LOCAL_API_URL = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(RAW_PUBLIC_API_URL)
-// In browser on local dev/staging, use same-origin relative /api/* so Next.js rewrites handle localhost/127.0.0.1 & HttpOnly cookies seamlessly
+// Always route browser API requests through same-origin /api/* via Next.js rewrites
+// (including Vercel -> Render deployments) so HttpOnly SameSite=Lax cookies and auth headers stay intact.
 const API_BASE_URL =
-  typeof window !== 'undefined' && IS_LOCAL_API_URL
+  typeof window !== 'undefined' && process.env.NEXT_PUBLIC_DIRECT_API !== 'true'
     ? ''
     : RAW_PUBLIC_API_URL
 

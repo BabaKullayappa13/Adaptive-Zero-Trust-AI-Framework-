@@ -62,6 +62,45 @@ from research_evaluation import ResearchEvaluationModule
 from ieee_baseline_comparison import IEEEBaselineComparison
 
 SERVER_START_TIME = datetime.now(timezone.utc)
+PIN_SETUP_TOKEN_EXPIRE_MINUTES = max(1, int(os.getenv("PIN_SETUP_TOKEN_EXPIRE_MINUTES", "15")))
+PIN_ENROLLMENT_WINDOW_DAYS = max(1, int(os.getenv("PIN_ENROLLMENT_WINDOW_DAYS", "180")))
+
+
+def _parse_utc_dt(val: Any) -> Optional[datetime]:
+    """Parse ISO string or datetime safely into a timezone-aware UTC datetime."""
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if isinstance(val, str):
+        try:
+            dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            return None
+    return None
+
+
+def _compute_pin_enrollment_deadline(
+    created_at: Any,
+    email_verified_at: Any = None,
+) -> Optional[datetime]:
+    """Return the 6-month (180-day) PIN enrollment deadline anchored to verification or account creation."""
+    anchor = _parse_utc_dt(email_verified_at) or _parse_utc_dt(created_at)
+    if not anchor:
+        return None
+    return anchor + timedelta(days=PIN_ENROLLMENT_WINDOW_DAYS)
+
+
+def _check_pin_enrollment_eligibility(
+    created_at: Any,
+    email_verified_at: Any = None,
+) -> tuple[bool, Optional[datetime]]:
+    """Verify whether the account is still within its 6-month PIN enrollment eligibility window."""
+    deadline = _compute_pin_enrollment_deadline(created_at, email_verified_at)
+    if deadline and datetime.now(timezone.utc) > deadline:
+        return False, deadline
+    return True, deadline
 
 NEON_AUTH_URL = (os.getenv("NEON_AUTH_URL") or os.getenv("NEON_AUTH_BASE_URL") or os.getenv("NEXT_PUBLIC_NEON_AUTH_URL", "")).rstrip("/")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
@@ -147,6 +186,10 @@ class SetupSecurePinRequest(BaseModel):
     secret_pin: str = Field(..., min_length=4, max_length=8)
     confirm_pin: str = Field(..., min_length=4, max_length=8)
     challenge_token: Optional[str] = None
+
+class RequestPinSetupTokenRequest(BaseModel):
+    email: EmailStr
+    password: Optional[str] = None
 
 class LoginStep1Request(BaseModel):
     email: EmailStr
@@ -280,7 +323,10 @@ _default_origins = (
     else "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001"
 )
 _origins_env = os.getenv("ALLOWED_ORIGINS", _default_origins)
-ALLOWED_ORIGINS = [o.strip() for o in _origins_env.split(",") if o.strip() and o.strip() != "*"]
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in _origins_env.split(",") if o.strip() and o.strip() != "*"]
+_frontend_url_env = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+if _frontend_url_env and _frontend_url_env.startswith(("http://", "https://")) and _frontend_url_env not in ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS.append(_frontend_url_env)
 if not ALLOWED_ORIGINS:
     ALLOWED_ORIGINS = [o.strip() for o in _default_origins.split(",")]
 
@@ -645,17 +691,28 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
         (email_clean,)
     )
 
-    # Check if Secure PIN is already configured
-    u_res = await conn.execute("SELECT id, secure_pin_configured, pin_hash FROM users WHERE email = %s", (email_clean,))
+    # Check if Secure PIN is already configured and verify 6-month enrollment eligibility
+    u_res = await conn.execute(
+        "SELECT id, secure_pin_configured, pin_hash, created_at, email_verified_at FROM users WHERE email = %s",
+        (email_clean,),
+    )
     u_data = await u_res.fetchone()
     user_id = u_data[0] if u_data else None
     pin_configured = bool(u_data and (u_data[1] or u_data[2]))
-
     pin_setup_token = None
+    pin_setup_expires_at = None
+    pin_enrollment_expires_at = None
     if user_id:
-        if not pin_configured:
+        eligible, enroll_deadline = _check_pin_enrollment_eligibility(u_data[3], u_data[4])
+        pin_enrollment_expires_at = enroll_deadline.isoformat() if enroll_deadline else None
+        if not pin_configured and eligible:
+            await conn.execute(
+                """UPDATE mfa_challenges SET status = 'REVOKED'
+                   WHERE user_id = %s AND challenge_type = 'PIN_SETUP' AND status = 'PENDING'""",
+                (user_id,),
+            )
             setup_cid = str(uuid.uuid4())
-            setup_exp = datetime.now(timezone.utc) + timedelta(minutes=15)
+            setup_exp = datetime.now(timezone.utc) + timedelta(minutes=PIN_SETUP_TOKEN_EXPIRE_MINUTES)
             await conn.execute(
                 """INSERT INTO mfa_challenges
                    (id, user_id, challenge_type, expires_at, attempt_count, max_attempts, status, created_at)
@@ -668,7 +725,9 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                 challenge_id=setup_cid,
                 challenge_type="PIN_SETUP",
                 risk_score=10.0,
+                expires_delta=timedelta(minutes=PIN_SETUP_TOKEN_EXPIRE_MINUTES),
             )
+            pin_setup_expires_at = setup_exp.isoformat()
         await conn.execute(
             """INSERT INTO audit_logs 
                (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
@@ -684,6 +743,10 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
         "email": email_clean,
         "secure_pin_configured": pin_configured,
         "pin_setup_token": pin_setup_token,
+        "pin_setup_expires_at": pin_setup_expires_at,
+        "pin_setup_expires_in_seconds": PIN_SETUP_TOKEN_EXPIRE_MINUTES * 60 if pin_setup_token else None,
+        "pin_enrollment_expires_at": pin_enrollment_expires_at,
+        "pin_enrollment_window_days": PIN_ENROLLMENT_WINDOW_DAYS,
     }
 
 
@@ -826,16 +889,17 @@ async def setup_secure_pin_endpoint(
     await enforce_rate_limit(f"pin_setup:ip:{ip_address}", "pin")
     await enforce_rate_limit(f"pin_setup:email:{email_clean}", "pin")
 
-    # 1. Fetch user
+    # 1. Fetch user & verify 6-month (180-day) PIN enrollment eligibility window
     res = await conn.execute(
-        "SELECT id, pin_hash, secure_pin_configured, email_verified FROM users WHERE email = %s",
+        """SELECT id, pin_hash, secure_pin_configured, email_verified, created_at, email_verified_at
+           FROM users WHERE email = %s""",
         (email_clean,)
     )
     user = await res.fetchone()
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")
 
-    user_id, pin_hash, pin_configured, email_verified = user
+    user_id, pin_hash, pin_configured, email_verified, user_created_at, email_verified_at = user
 
     # Sync email verification from Neon Auth if needed
     is_email_verified = bool(email_verified)
@@ -845,6 +909,7 @@ async def setup_secure_pin_endpoint(
             na_row = await na_res.fetchone()
             if na_row and na_row[0]:
                 is_email_verified = True
+                email_verified_at = datetime.now(timezone.utc)
                 await conn.execute("UPDATE users SET email_verified = TRUE, email_verified_at = NOW() WHERE id = %s", (user_id,))
                 await conn.commit()
         except Exception:
@@ -856,14 +921,42 @@ async def setup_secure_pin_endpoint(
             detail="Email verification is required before configuring a Secure PIN."
         )
 
-    # 2. Authorization check: require valid authenticated Bearer token OR short-lived PIN_SETUP / MFA challenge token
+    is_eligible, enrollment_deadline = _check_pin_enrollment_eligibility(user_created_at, email_verified_at)
+    if not is_eligible:
+        raise HTTPException(
+            status_code=403,
+            detail="Your 6-month Secure PIN enrollment eligibility window has expired. Please use account recovery or contact an administrator."
+        )
+
+    # 2. Authorization check: require valid authenticated Bearer token OR short-lived (15m) PIN_SETUP / MFA challenge token
     authorized_cid = None
+    consumed_challenge_jti = None
+    consumed_challenge_exp = None
     if credentials and credentials.credentials:
         auth_payload = decode_token(credentials.credentials, expected_type="access")
+        if await is_token_jti_revoked(auth_payload.get("jti")):
+            raise HTTPException(status_code=401, detail="Session token has been revoked. Please sign in again.")
         if str(auth_payload.get("sub")) != str(user_id):
             raise HTTPException(status_code=403, detail="Not authorized to configure Secure PIN for another account.")
     elif req.challenge_token:
-        c_payload = decode_token(req.challenge_token, expected_type="challenge")
+        try:
+            c_payload = decode_token(req.challenge_token, expected_type="challenge")
+        except HTTPException as tok_err:
+            err_msg = str(tok_err.detail or "")
+            if "expired" in err_msg.lower():
+                raise HTTPException(
+                    status_code=401,
+                    detail="Setup PIN token has expired (15-minute validity). Your 6-month enrollment window is still active — request a fresh setup token to continue."
+                )
+            raise HTTPException(status_code=401, detail="Invalid PIN setup challenge token. Request a fresh setup token to continue.")
+
+        consumed_challenge_jti = c_payload.get("jti")
+        if await is_token_jti_revoked(consumed_challenge_jti):
+            raise HTTPException(
+                status_code=401,
+                detail="Setup PIN token has already been used or revoked. Please request a fresh setup token."
+            )
+
         if str(c_payload.get("sub")) != str(user_id) or str(c_payload.get("email", "")).strip().lower() != email_clean:
             raise HTTPException(status_code=403, detail="PIN setup challenge does not match target account.")
         cid = c_payload.get("cid")
@@ -876,28 +969,39 @@ async def setup_secure_pin_endpoint(
         )
         c_row = await c_res.fetchone()
         if not c_row:
-            raise HTTPException(status_code=401, detail="PIN setup challenge not found or expired.")
+            raise HTTPException(status_code=401, detail="PIN setup challenge not found or expired. Request a fresh setup token.")
         c_id, c_exp, c_att, c_max, c_consumed, c_status, c_type = c_row
         if c_type not in ("PIN_SETUP", "MFA_SECURE_PIN"):
             raise HTTPException(status_code=403, detail="Challenge token is not valid for PIN setup.")
+        if c_status == "EXPIRED":
+            raise HTTPException(
+                status_code=401,
+                detail="Setup PIN token has expired (15-minute validity). Request a fresh setup token to continue."
+            )
         if c_consumed or c_status != "PENDING":
-            raise HTTPException(status_code=401, detail="PIN setup challenge has already been used.")
+            raise HTTPException(
+                status_code=401,
+                detail="Setup PIN token has already been used or superseded. Request a fresh setup token if setup is still pending."
+            )
         if int(c_att or 0) >= int(c_max or 5):
-            raise HTTPException(status_code=403, detail="Maximum PIN setup attempts exceeded for this challenge.")
+            await conn.execute("UPDATE mfa_challenges SET status = 'LOCKED' WHERE id = %s", (c_id,))
+            await conn.commit()
+            raise HTTPException(status_code=403, detail="Maximum PIN setup attempts exceeded. Request a fresh setup token.")
         now_utc = datetime.now(timezone.utc)
-        c_exp_dt = datetime.fromisoformat(c_exp.replace("Z", "+00:00")) if isinstance(c_exp, str) else c_exp
-        if c_exp_dt:
-            if c_exp_dt.tzinfo is None:
-                c_exp_dt = c_exp_dt.replace(tzinfo=timezone.utc)
-            if c_exp_dt <= now_utc:
-                await conn.execute("UPDATE mfa_challenges SET status = 'EXPIRED' WHERE id = %s", (c_id,))
-                await conn.commit()
-                raise HTTPException(status_code=401, detail="PIN setup challenge has expired. Please re-verify or log in again.")
+        c_exp_dt = _parse_utc_dt(c_exp)
+        consumed_challenge_exp = c_exp_dt
+        if c_exp_dt and c_exp_dt <= now_utc:
+            await conn.execute("UPDATE mfa_challenges SET status = 'EXPIRED' WHERE id = %s", (c_id,))
+            await conn.commit()
+            raise HTTPException(
+                status_code=401,
+                detail="Setup PIN token has expired (15-minute validity). Request a fresh setup token to continue."
+            )
         authorized_cid = c_id
     else:
         raise HTTPException(
             status_code=401,
-            detail="Authorization required: complete email verification or sign in before configuring Secure PIN."
+            detail="Authorization required: complete email verification, sign in, or request a fresh PIN setup token."
         )
 
     # 3. Strict One-Time Setup Rule: prevent repeated PIN creation
@@ -941,6 +1045,12 @@ async def setup_secure_pin_endpoint(
             "UPDATE mfa_challenges SET consumed_at = NOW(), status = 'VERIFIED' WHERE id = %s AND consumed_at IS NULL",
             (authorized_cid,),
         )
+    # Revoke any other pending PIN_SETUP challenges for this account
+    await conn.execute(
+        """UPDATE mfa_challenges SET status = 'REVOKED'
+           WHERE user_id = %s AND challenge_type = 'PIN_SETUP' AND status = 'PENDING'""",
+        (user_id,),
+    )
 
     await conn.execute(
         """INSERT INTO audit_logs 
@@ -950,25 +1060,145 @@ async def setup_secure_pin_endpoint(
     )
     await conn.commit()
 
+    if consumed_challenge_jti:
+        await revoke_token_jti(consumed_challenge_jti, consumed_challenge_exp)
+
     return {
         "status": "SUCCESS",
         "message": "Secure PIN configured successfully. Your additional authentication factor is now active.",
         "email": email_clean,
-        "secure_pin_configured": True
+        "secure_pin_configured": True,
+        "pin_enrollment_expires_at": enrollment_deadline.isoformat() if enrollment_deadline else None,
+    }
+
+
+@app.post("/api/auth/request-pin-setup-token", tags=["Authentication"])
+async def request_pin_setup_token_endpoint(
+    req: RequestPinSetupTokenRequest,
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+    conn: DatabaseConnection = Depends(get_db),
+):
+    """
+    Re-issue a fresh short-lived (15-minute) single-use PIN_SETUP token for an authenticated
+    user (via Bearer session OR account password verification) whose PIN is not yet configured
+    and whose 6-month enrollment eligibility window is still active.
+    """
+    email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"pin_setup_refresh:ip:{ip_address}", "pin")
+    await enforce_rate_limit(f"pin_setup_refresh:email:{email_clean}", "pin")
+
+    res = await conn.execute(
+        """SELECT id, password_hash, pin_hash, secure_pin_configured, email_verified,
+                  is_active, created_at, email_verified_at
+           FROM users WHERE email = %s""",
+        (email_clean,),
+    )
+    user = await res.fetchone()
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email address or credentials.")
+
+    (user_id, pwd_hash, pin_hash, pin_configured, email_verified,
+     is_active, user_created_at, email_verified_at) = user
+
+    if not is_active:
+        raise HTTPException(status_code=403, detail="Account is disabled.")
+    if not email_verified:
+        raise HTTPException(status_code=403, detail="Email verification is required before configuring a Secure PIN.")
+    if pin_configured or pin_hash:
+        raise HTTPException(
+            status_code=400,
+            detail="Secure PIN is already configured for this account. Please sign in normally."
+        )
+
+    is_eligible, enrollment_deadline = _check_pin_enrollment_eligibility(user_created_at, email_verified_at)
+    if not is_eligible:
+        raise HTTPException(
+            status_code=403,
+            detail="Your 6-month Secure PIN enrollment eligibility window has expired. Contact an administrator to re-enable enrollment."
+        )
+
+    # Authorize via active Bearer token belonging to this account OR password verification
+    authorized = False
+    if credentials and credentials.credentials:
+        auth_payload = decode_token(credentials.credentials, expected_type="access")
+        if await is_token_jti_revoked(auth_payload.get("jti")):
+            raise HTTPException(status_code=401, detail="Session token has been revoked. Please sign in again.")
+        if str(auth_payload.get("sub")) != str(user_id):
+            raise HTTPException(status_code=403, detail="Not authorized to request a PIN setup token for another account.")
+        authorized = True
+    elif req.password:
+        if not verify_password(req.password, pwd_hash):
+            await conn.execute(
+                """INSERT INTO audit_logs
+                   (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+                   VALUES (%s, %s, 'PIN_SETUP_TOKEN_DENIED', 'FAILURE', 'MEDIUM', 'SUSPICIOUS', %s, %s, NOW())""",
+                (str(uuid.uuid4()), user_id, ip_address, {"reason": "Password mismatch"}),
+            )
+            await conn.commit()
+            raise HTTPException(status_code=401, detail="Invalid password. Cannot issue a fresh PIN setup token.")
+        authorized = True
+
+    if not authorized:
+        raise HTTPException(
+            status_code=401,
+            detail="Please enter your account password to verify your identity and receive a fresh 15-minute PIN setup token."
+        )
+
+    # Revoke any previously pending PIN_SETUP challenges before issuing the fresh token
+    await conn.execute(
+        """UPDATE mfa_challenges SET status = 'REVOKED'
+           WHERE user_id = %s AND challenge_type = 'PIN_SETUP' AND status = 'PENDING'""",
+        (user_id,),
+    )
+
+    setup_cid = str(uuid.uuid4())
+    setup_exp = datetime.now(timezone.utc) + timedelta(minutes=PIN_SETUP_TOKEN_EXPIRE_MINUTES)
+    await conn.execute(
+        """INSERT INTO mfa_challenges
+           (id, user_id, challenge_type, expires_at, attempt_count, max_attempts, status, created_at)
+           VALUES (%s, %s, 'PIN_SETUP', %s, 0, 5, 'PENDING', NOW())""",
+        (setup_cid, user_id, setup_exp),
+    )
+    pin_setup_token = create_challenge_token(
+        user_id=str(user_id),
+        email=email_clean,
+        challenge_id=setup_cid,
+        challenge_type="PIN_SETUP",
+        risk_score=10.0,
+        expires_delta=timedelta(minutes=PIN_SETUP_TOKEN_EXPIRE_MINUTES),
+    )
+    await conn.execute(
+        """INSERT INTO audit_logs
+           (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+           VALUES (%s, %s, 'PIN_SETUP_TOKEN_ISSUED', 'SUCCESS', 'LOW', 'TRUSTED', %s, %s, NOW())""",
+        (str(uuid.uuid4()), user_id, ip_address, {"challenge_id": setup_cid, "expires_in_minutes": PIN_SETUP_TOKEN_EXPIRE_MINUTES}),
+    )
+    await conn.commit()
+
+    return {
+        "status": "SUCCESS",
+        "email": email_clean,
+        "pin_setup_token": pin_setup_token,
+        "pin_setup_expires_at": setup_exp.isoformat(),
+        "pin_setup_expires_in_seconds": PIN_SETUP_TOKEN_EXPIRE_MINUTES * 60,
+        "pin_enrollment_expires_at": enrollment_deadline.isoformat() if enrollment_deadline else None,
+        "message": f"Fresh {PIN_SETUP_TOKEN_EXPIRE_MINUTES}-minute PIN setup token issued."
     }
 
 
 @app.get("/api/auth/secure-pin-status", tags=["Authentication"])
 async def get_secure_pin_status(email: str, conn: DatabaseConnection = Depends(get_db)):
-    """Check if an account has a configured Secure PIN and email verification"""
+    """Check if an account has a configured Secure PIN, verified email, and 6-month enrollment eligibility"""
     email_clean = email.strip().lower()
     res = await conn.execute(
-        "SELECT id, secure_pin_configured, pin_hash, email_verified FROM users WHERE email = %s",
+        "SELECT id, secure_pin_configured, pin_hash, email_verified, created_at, email_verified_at FROM users WHERE email = %s",
         (email_clean,)
     )
     row = await res.fetchone()
     if not row:
-        return {"exists": False, "secure_pin_configured": False, "email_verified": False}
+        return {"exists": False, "secure_pin_configured": False, "email_verified": False, "pin_enrollment_eligible": False}
     
     # Also check Neon Auth verification status
     email_verified = bool(row[3])
@@ -981,11 +1211,14 @@ async def get_secure_pin_status(email: str, conn: DatabaseConnection = Depends(g
         except Exception:
             pass
 
+    eligible, enroll_deadline = _check_pin_enrollment_eligibility(row[4], row[5])
     return {
         "exists": True,
         "email": email_clean,
         "secure_pin_configured": bool(row[1] or row[2]),
-        "email_verified": email_verified
+        "email_verified": email_verified,
+        "pin_enrollment_eligible": eligible,
+        "pin_enrollment_expires_at": enroll_deadline.isoformat() if enroll_deadline else None,
     }
 
 
@@ -1113,7 +1346,8 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
     res = await conn.execute(
         """SELECT id, password_hash, pin_hash, pin_failed_attempts, pin_locked_until, 
                   mfa_enabled, mfa_secret, name, secure_pin_configured, email_verified, role, is_active,
-                  is_suspended, suspended_until, suspension_reason, is_blocked, block_reason
+                  is_suspended, suspended_until, suspension_reason, is_blocked, block_reason,
+                  created_at, email_verified_at
            FROM users WHERE email = %s""",
         (email_clean,)
     )
@@ -1124,7 +1358,8 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
 
     (user_id, pwd_hash, pin_hash, pin_fails, pin_locked_until, mfa_enabled, mfa_secret, 
      name, pin_configured, email_verified, role, is_active,
-     is_suspended, suspended_until, suspension_reason, is_blocked, block_reason) = user
+     is_suspended, suspended_until, suspension_reason, is_blocked, block_reason,
+     user_created_at, email_verified_at) = user
 
     if not is_active:
         raise HTTPException(status_code=403, detail="Account is disabled. Contact system administrator.")
@@ -1213,6 +1448,37 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
            VALUES (%s, %s, 'MFA_SECURE_PIN', %s, 0, 5, 'PENDING', NOW())""",
         (challenge_id, user_id, expires_at)
     )
+
+    # Issue a dedicated 15-minute PIN_SETUP token if the user has not yet configured a PIN
+    # and remains within their 6-month (180-day) enrollment eligibility window.
+    pin_setup_token = None
+    pin_setup_expires_at = None
+    pin_eligible, enroll_deadline = _check_pin_enrollment_eligibility(user_created_at, email_verified_at)
+    pin_enrollment_expires_at = enroll_deadline.isoformat() if enroll_deadline else None
+    if not (pin_hash or pin_configured) and pin_eligible:
+        await conn.execute(
+            """UPDATE mfa_challenges SET status = 'REVOKED'
+               WHERE user_id = %s AND challenge_type = 'PIN_SETUP' AND status = 'PENDING'""",
+            (user_id,),
+        )
+        setup_cid = str(uuid.uuid4())
+        setup_exp = datetime.now(timezone.utc) + timedelta(minutes=PIN_SETUP_TOKEN_EXPIRE_MINUTES)
+        await conn.execute(
+            """INSERT INTO mfa_challenges
+               (id, user_id, challenge_type, expires_at, attempt_count, max_attempts, status, created_at)
+               VALUES (%s, %s, 'PIN_SETUP', %s, 0, 5, 'PENDING', NOW())""",
+            (setup_cid, user_id, setup_exp),
+        )
+        pin_setup_token = create_challenge_token(
+            user_id=str(user_id),
+            email=email_clean,
+            challenge_id=setup_cid,
+            challenge_type="PIN_SETUP",
+            risk_score=initial_risk,
+            expires_delta=timedelta(minutes=PIN_SETUP_TOKEN_EXPIRE_MINUTES),
+        )
+        pin_setup_expires_at = setup_exp.isoformat()
+
     await conn.commit()
 
     # 6. Issue signed short-lived challenge token bound to the database challenge row
@@ -1234,9 +1500,17 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
         "risk_level": "LOW" if initial_risk <= 30 else ("MEDIUM" if initial_risk <= 59 else "HIGH"),
         "is_new_device": is_new_device,
         "secure_pin_configured": bool(pin_hash or pin_configured),
-        "pin_setup_token": challenge_token if not (pin_hash or pin_configured) else None,
+        "pin_setup_token": pin_setup_token,
+        "pin_setup_expires_at": pin_setup_expires_at,
+        "pin_setup_expires_in_seconds": PIN_SETUP_TOKEN_EXPIRE_MINUTES * 60 if pin_setup_token else None,
+        "pin_enrollment_eligible": pin_eligible,
+        "pin_enrollment_expires_at": pin_enrollment_expires_at,
         "email_verified": True,
-        "message": "Credentials verified. Please enter your 6-digit Secure PIN to complete authentication."
+        "message": (
+            "Credentials verified. Please configure your 6-digit Secure PIN within 15 minutes to complete enrollment."
+            if not (pin_hash or pin_configured) and pin_eligible
+            else "Credentials verified. Please enter your 6-digit Secure PIN to complete authentication."
+        ),
     }
 
 
@@ -1262,8 +1536,17 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
 
     try:
         payload = decode_token(req.challenge_token, expected_type="challenge")
+    except HTTPException as tok_err:
+        err_msg = str(tok_err.detail or "")
+        if "expired" in err_msg.lower():
+            raise HTTPException(status_code=401, detail="MFA challenge token has expired. Please sign in again.")
+        raise HTTPException(status_code=401, detail="Invalid MFA challenge token.")
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired MFA challenge token.")
+
+    challenge_jti = payload.get("jti")
+    if await is_token_jti_revoked(challenge_jti):
+        raise HTTPException(status_code=401, detail="MFA challenge token has already been used or revoked. Please log in again.")
 
     token_user_id = payload.get("sub")
     token_cid = payload.get("cid") or req.challenge_id
@@ -1283,6 +1566,7 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
         raise HTTPException(status_code=403, detail="Account is disabled.")
 
     # Authoritative verification of challenge in mfa_challenges table
+    challenge_exp_dt = None
     if token_cid:
         c_res = await conn.execute(
             """SELECT id, expires_at, attempt_count, max_attempts, consumed_at, status 
@@ -1294,6 +1578,15 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
             raise HTTPException(status_code=401, detail="MFA challenge record not found in database.")
 
         c_id, c_exp, c_attempts, c_max_att, c_consumed, c_status = c_row
+        challenge_exp_dt = _parse_utc_dt(c_exp)
+
+        if c_status in ("EXPIRED", "REVOKED", "FAILED", "LOCKED"):
+            raise HTTPException(status_code=401, detail="MFA challenge has expired or been revoked. Please log in again.")
+
+        if challenge_exp_dt and challenge_exp_dt <= datetime.now(timezone.utc):
+            await conn.execute("UPDATE mfa_challenges SET status = 'EXPIRED' WHERE id = %s", (c_id,))
+            await conn.commit()
+            raise HTTPException(status_code=401, detail="MFA challenge has expired. Please log in again.")
 
         if c_consumed and c_status == "VERIFIED":
             raise HTTPException(status_code=401, detail="MFA challenge has already been used. Please log in again.")
@@ -1308,6 +1601,8 @@ async def login_mfa_complete(req: LoginMfaCompleteRequest, request: Request, con
         # Mark challenge as consumed (single-use enforcement) and commit to release SQLite lock
         await conn.execute("UPDATE mfa_challenges SET consumed_at = NOW(), status = 'VERIFIED' WHERE id = %s", (c_id,))
         await conn.commit()
+        if challenge_jti:
+            await revoke_token_jti(challenge_jti, challenge_exp_dt)
 
     device_info = req.device_info or {"user_agent": user_agent}
     location_info = req.location_info or {}
@@ -1636,16 +1931,20 @@ async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request
         raise HTTPException(status_code=400, detail=validation_msg)
 
     res = await conn.execute(
-        """SELECT id, user_id FROM pin_reset_tokens
-           WHERE email = %s AND recovery_code = %s AND expires_at > NOW() AND used_at IS NULL
+        """SELECT id, user_id, expires_at FROM pin_reset_tokens
+           WHERE email = %s AND recovery_code = %s AND used_at IS NULL
            ORDER BY created_at DESC LIMIT 1""",
         (email_clean, code_clean)
     )
     token_row = await res.fetchone()
+    if token_row:
+        tok_exp_dt = _parse_utc_dt(token_row[2])
+        if tok_exp_dt and tok_exp_dt <= datetime.now(timezone.utc):
+            token_row = None
     if not token_row:
         raise HTTPException(status_code=400, detail="Invalid or expired recovery code. Please request a new one.")
 
-    token_id, user_id = token_row
+    token_id, user_id = token_row[0], token_row[1]
     new_hash = hash_secret_pin(req.new_secret_pin)
 
     await conn.execute(
@@ -1760,6 +2059,11 @@ async def pin_setup_authenticated(
                pin_failed_attempts = 0, pin_locked_until = NULL
            WHERE id = %s""",
         (new_hash, user_id)
+    )
+    await conn.execute(
+        """UPDATE mfa_challenges SET status = 'REVOKED'
+           WHERE user_id = %s AND challenge_type = 'PIN_SETUP' AND status = 'PENDING'""",
+        (user_id,),
     )
     await conn.execute(
         """INSERT INTO audit_logs (id, user_id, action_type, status, details, created_at)

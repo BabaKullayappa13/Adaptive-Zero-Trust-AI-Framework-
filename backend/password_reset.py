@@ -91,12 +91,22 @@ class PasswordResetService:
                 
                 # Find valid reset token
                 result = await conn.execute(
-                    """SELECT user_id FROM password_reset_tokens
+                    """SELECT user_id, expires_at FROM password_reset_tokens
                        WHERE user_id = %s AND token_hash = %s 
-                       AND expires_at > NOW() AND used_at IS NULL""",
+                       AND used_at IS NULL
+                       ORDER BY created_at DESC LIMIT 1""",
                     (user_id, token_hash)
                 )
                 token_record = await result.fetchone()
+                if token_record:
+                    from datetime import datetime as _dt, timezone as _tz
+                    exp_raw = token_record[1]
+                    exp_dt = _dt.fromisoformat(exp_raw.replace("Z", "+00:00")) if isinstance(exp_raw, str) else exp_raw
+                    if exp_dt is not None:
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=_tz.utc)
+                        if exp_dt <= _dt.now(_tz.utc):
+                            token_record = None
                 
                 if token_record:
                     return str(user_id)
@@ -130,12 +140,22 @@ class PasswordResetService:
                 
                 # Find valid reset token
                 result = await conn.execute(
-                    """SELECT id FROM password_reset_tokens
+                    """SELECT id, expires_at FROM password_reset_tokens
                        WHERE user_id = %s AND token_hash = %s 
-                       AND expires_at > NOW() AND used_at IS NULL""",
+                       AND used_at IS NULL
+                       ORDER BY created_at DESC LIMIT 1""",
                     (user_id, token_hash)
                 )
                 token_record = await result.fetchone()
+                if token_record:
+                    from datetime import datetime as _dt, timezone as _tz
+                    exp_raw = token_record[1]
+                    exp_dt = _dt.fromisoformat(exp_raw.replace("Z", "+00:00")) if isinstance(exp_raw, str) else exp_raw
+                    if exp_dt is not None:
+                        if exp_dt.tzinfo is None:
+                            exp_dt = exp_dt.replace(tzinfo=_tz.utc)
+                        if exp_dt <= _dt.now(_tz.utc):
+                            token_record = None
                 
                 if not token_record:
                     return False

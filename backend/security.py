@@ -356,11 +356,18 @@ def create_challenge_token(
     challenge_id: Optional[str] = None,
     challenge_type: str = "PIN_OR_TOTP",
     risk_score: float = 50.0,
-    session_id: Optional[str] = None
+    session_id: Optional[str] = None,
+    expires_delta: Optional[timedelta] = None
 ) -> str:
-    """Issue a short-lived token for multi-factor or step-up challenge verification (valid 5 min)"""
+    """Issue a short-lived token for multi-factor or step-up challenge verification (default 5 min; 15 min for PIN_SETUP)"""
+    import secrets as _secrets
     now = datetime.now(timezone.utc)
-    expire = now + timedelta(minutes=5)
+    if expires_delta is not None:
+        expire = now + expires_delta
+    elif challenge_type == "PIN_SETUP":
+        expire = now + timedelta(minutes=int(os.getenv("PIN_SETUP_TOKEN_EXPIRE_MINUTES", "15")))
+    else:
+        expire = now + timedelta(minutes=5)
     payload = {
         "sub": str(user_id),
         "email": email,
@@ -368,6 +375,7 @@ def create_challenge_token(
         "challenge_type": challenge_type,
         "risk_score": risk_score,
         "sid": session_id,
+        "jti": _secrets.token_hex(16),
         "type": "challenge",
         "exp": expire,
         "iat": now

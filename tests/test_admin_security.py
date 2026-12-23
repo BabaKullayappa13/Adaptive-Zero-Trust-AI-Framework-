@@ -251,7 +251,7 @@ async def test_admin_user_lifecycle_suspend_restore_block():
             async with db_manager.get_connection() as conn:
                 s_res = await conn.execute("SELECT is_active FROM user_sessions WHERE user_id = %s", (test_uid,))
                 s_row = await s_res.fetchone()
-                assert s_row[0] is False
+                assert bool(s_row[0]) is False
 
             # Verify login is rejected
             user_login_res = await client.post(
