@@ -177,14 +177,14 @@ async def test_m2_pin_setup_requires_challenge_and_is_single_use(client: TestCli
         # 1. Without challenge token or Bearer -> 401
         r_no_auth = client.post(
             "/api/auth/setup-secure-pin",
-            json={"email": email, "secret_pin": "4927", "confirm_pin": "4927"},
+            json={"email": email, "secret_pin": "492715", "confirm_pin": "492715"},
         )
         assert r_no_auth.status_code in (401, 403), r_no_auth.text
 
         # 2. Unverified email even with challenge -> 403
         r_unverified = client.post(
             "/api/auth/setup-secure-pin",
-            json={"email": email, "secret_pin": "4927", "confirm_pin": "4927", "challenge_token": signed_challenge},
+            json={"email": email, "secret_pin": "492715", "confirm_pin": "492715", "challenge_token": signed_challenge},
         )
         assert r_unverified.status_code == 403, r_unverified.text
 
@@ -196,7 +196,7 @@ async def test_m2_pin_setup_requires_challenge_and_is_single_use(client: TestCli
         # 3. Valid verified email + signed challenge_token -> 200
         r_ok = client.post(
             "/api/auth/setup-secure-pin",
-            json={"email": email, "secret_pin": "4927", "confirm_pin": "4927", "challenge_token": signed_challenge},
+            json={"email": email, "secret_pin": "492715", "confirm_pin": "492715", "challenge_token": signed_challenge},
         )
         assert r_ok.status_code == 200, r_ok.text
         assert str(r_ok.json().get("status", "")).lower() == "success"
@@ -204,7 +204,7 @@ async def test_m2_pin_setup_requires_challenge_and_is_single_use(client: TestCli
         # 4. Reusing same challenge or trying to overwrite configured PIN -> rejected (400/401/409)
         r_replay = client.post(
             "/api/auth/setup-secure-pin",
-            json={"email": email, "secret_pin": "8361", "confirm_pin": "8361", "challenge_token": signed_challenge},
+            json={"email": email, "secret_pin": "836194", "confirm_pin": "836194", "challenge_token": signed_challenge},
         )
         assert r_replay.status_code in (400, 401, 409), r_replay.text
     finally:

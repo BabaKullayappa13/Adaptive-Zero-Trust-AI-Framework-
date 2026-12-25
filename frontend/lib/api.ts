@@ -80,7 +80,9 @@ class APIClient {
           const refreshToken = localStorage.getItem('azt_refresh_token')
           const isAuthEndpoint = originalRequest.url?.includes('/api/auth/login') ||
                                  originalRequest.url?.includes('/api/auth/refresh') ||
-                                 originalRequest.url?.includes('/api/admin/login')
+                                 originalRequest.url?.includes('/api/admin/login') ||
+                                 originalRequest.url?.includes('/api/session/unlock') ||
+                                 originalRequest.url?.includes('/api/auth/verify-secure-pin')
           if (refreshToken && !isAuthEndpoint) {
             originalRequest._retry = true
             try {
@@ -108,6 +110,19 @@ class APIClient {
               window.dispatchEvent(new CustomEvent('azt:session-expired'))
             }
           }
+        }
+
+        if (
+          error instanceof AxiosError &&
+          error.response?.status === 423 &&
+          typeof window !== 'undefined' &&
+          !originalRequest?.url?.includes('/api/session/unlock')
+        ) {
+          window.dispatchEvent(
+            new CustomEvent('azt:session-locked', {
+              detail: { message: getApiErrorMessage(error, 'Session is locked due to inactivity.') },
+            })
+          )
         }
 
         if (error instanceof AxiosError) {
@@ -193,8 +208,12 @@ class APIClient {
     return this.client.post('/api/auth/forgot-password', { email })
   }
 
-  async resetPassword(email: string, token: string, newPassword: string) {
-    return this.client.post('/api/auth/reset-password', { email, token, new_password: newPassword })
+  async verifyResetOtp(email: string, otp: string) {
+    return this.client.post('/api/auth/verify-reset-otp', { email, otp })
+  }
+
+  async resetPassword(email: string, otp: string, newPassword: string) {
+    return this.client.post('/api/auth/reset-password', { email, otp, new_password: newPassword })
   }
 
   // ============================================================
@@ -275,8 +294,13 @@ class APIClient {
     return this.client.get('/api/admin/users')
   }
 
-  async getAdminSessions() {
-    return this.client.get('/api/admin/sessions')
+  async getAdminSessions(params?: { search?: string; sortOrder?: 'asc' | 'desc'; limit?: number }) {
+    const query = new URLSearchParams()
+    if (params?.search?.trim()) query.append('search', params.search.trim())
+    if (params?.sortOrder) query.append('sort_order', params.sortOrder)
+    if (params?.limit) query.append('limit', String(params.limit))
+    const qs = query.toString()
+    return this.client.get(`/api/admin/sessions${qs ? `?${qs}` : ''}`)
   }
 
   async getAdminSecurityEvents(limit: number = 50) {
@@ -313,7 +337,7 @@ class APIClient {
 
   async downloadActivityStatement(
     period: string = 'day',
-    format: string = 'csv',
+    format: string = 'pdf',
     userId?: string,
     startDate?: string,
     endDate?: string
@@ -326,7 +350,7 @@ class APIClient {
     if (endDate) params.set('end_date', endDate)
 
     return this.client.get(`/api/admin/reports/activity-statement?${params.toString()}`, {
-      responseType: format === 'csv' ? 'blob' : 'json'
+      responseType: format === 'json' ? 'json' : 'blob'
     })
   }
 
@@ -427,8 +451,8 @@ class APIClient {
   // Zero Trust Policies
   // ============================================================
 
-  async getActivePolicies() {
-    return this.client.get('/api/policies/active')
+  async getActivePolicies(includeDisabled: boolean = false) {
+    return this.client.get(includeDisabled ? '/api/policies/active?include_disabled=true' : '/api/policies/active')
   }
 
   async getPolicyDetails(policyId: string | number) {
@@ -445,6 +469,25 @@ class APIClient {
       policy_type: policyType,
       priority,
     })
+  }
+
+  async updatePolicy(
+    policyId: number | string,
+    payload: {
+      name: string
+      description: string
+      policy_type?: string
+      priority?: number
+      enabled?: boolean
+      min_trust_score?: number
+      max_risk_score?: number
+    }
+  ) {
+    return this.client.put(`/api/policies/${policyId}`, payload)
+  }
+
+  async deletePolicy(policyId: number | string) {
+    return this.client.delete(`/api/policies/${policyId}`)
   }
 
   // ============================================================

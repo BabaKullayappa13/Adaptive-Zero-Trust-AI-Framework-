@@ -201,15 +201,28 @@ _BCRYPT_SHA256_PREFIX = "bcrypt-sha256$"
 
 
 def validate_password_strength(password: str) -> tuple[bool, str]:
-    """Validate password length and minimum complexity without exposing secrets."""
+    """Enforce strong password policy: 8+ chars with uppercase, lowercase, digit, and special character."""
     if not password or not isinstance(password, str):
         return False, "Password cannot be empty."
-    if len(password) < 8:
-        return False, "Password must be at least 8 characters long."
     if len(password.encode("utf-8")) > 512:
         return False, "Password exceeds maximum supported length of 512 bytes."
-    if password.strip() != password and not password.strip():
+    if not password.strip():
         return False, "Password cannot consist solely of whitespace."
+
+    missing: list[str] = []
+    if len(password) < 8:
+        missing.append("at least 8 characters")
+    if not any(ch.isupper() for ch in password):
+        missing.append("an uppercase letter (A-Z)")
+    if not any(ch.islower() for ch in password):
+        missing.append("a lowercase letter (a-z)")
+    if not any(ch.isdigit() for ch in password):
+        missing.append("a numeric digit (0-9)")
+    if not any(not ch.isalnum() and not ch.isspace() for ch in password):
+        missing.append("a special character (e.g. @, #, $, %, &, !, *)")
+
+    if missing:
+        return False, f"Password must include {', '.join(missing)}."
     return True, "Password meets policy requirements."
 
 
@@ -251,33 +264,33 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 def validate_secure_pin_strength(pin: str) -> tuple[bool, str]:
     """
-    Validate that the Secret PIN is secure and meets zero-trust requirements.
-    - Exactly 6 numeric digits (or between 4-8 digits)
-    - Rejects common weak sequences: 123456, 654321, 000000, 111111, 123123, etc.
+    Validate that the Secret PIN is secure and meets zero-trust requirements:
+    - Exactly 6 numeric digits
+    - Rejects common weak sequences and repeated digits (e.g. 123456, 654321, 000000, 123123)
     """
     if not pin or not isinstance(pin, str):
         return False, "Secret PIN cannot be empty."
-    
+
     pin_clean = pin.strip()
     if not pin_clean.isdigit():
         return False, "Secret PIN must contain only numeric digits."
-    
-    if len(pin_clean) < 4 or len(pin_clean) > 8:
-        return False, "Secret PIN must be between 4 and 8 digits (recommended: 6 digits)."
-    
+
+    if len(pin_clean) != 6:
+        return False, "Secret PIN must be exactly 6 numeric digits."
+
     # Check for all identical digits (e.g. 000000, 111111)
     if len(set(pin_clean)) == 1:
         return False, "Insecure PIN: PIN cannot consist of identical repeated digits."
-    
-    # Common blacklisted insecure PIN patterns
+
+    # Common blacklisted insecure 6-digit PIN patterns
     weak_patterns = {
-        "123456", "654321", "000000", "111111", "222222", "333333", "444444", 
-        "555555", "666666", "777777", "888888", "999999", "123123", "121212", 
-        "012345", "987654", "112233", "1234", "0000", "1111", "4321", "9999"
+        "123456", "654321", "000000", "111111", "222222", "333333", "444444",
+        "555555", "666666", "777777", "888888", "999999", "123123", "121212",
+        "012345", "987654", "112233", "111222", "222111", "456789", "987650"
     }
     if pin_clean in weak_patterns:
-        return False, "Insecure PIN: This sequence is too common and easily guessed. Please choose a stronger PIN."
-    
+        return False, "Insecure PIN: This sequence is too common and easily guessed. Please choose a stronger 6-digit PIN."
+
     return True, "Valid Secure PIN."
 
 
@@ -498,18 +511,16 @@ def _parse_iso_dt(val: Any) -> Optional[datetime]:
     return None
 
 
-async def get_current_user(
+async def _authenticate_user_request(
     request: Request,
-    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)
+    credentials: Optional[HTTPAuthorizationCredentials],
+    allow_locked: bool = False,
 ) -> Dict[str, Any]:
     """
-    FastAPI dependency to authenticate requests with a Bearer JWT or HttpOnly admin_jwt cookie.
-    Enforces:
-    - Replay check against revoked_tokens (jti)
-    - Strict session binding & ownership for locally issued tokens
-    - Session expiration, revocation, locked status, and inactivity timeout
-    - Authoritative DB user state & role resolution
-    - Explicit Neon-issued token policy (verified email & active DB user)
+    Core JWT/session verification helper shared by get_current_user and get_current_user_allow_locked.
+    When allow_locked=True, permits session_status == 'LOCKED' and inactivity timeout strictly for
+    session recovery (/api/session/unlock) and explicit logout (/api/auth/logout), while still
+    enforcing JWT validity, JTI revocation, account status, ownership, REVOKED/EXPIRED, and expires_at.
     """
     token: Optional[str] = None
     if credentials and credentials.credentials:
@@ -655,7 +666,7 @@ async def get_current_user(
                 )
 
             is_active_session, session_status, locked_at, expires_at, last_activity, inactivity_threshold = s_row
-            if session_status == "LOCKED":
+            if session_status == "LOCKED" and not allow_locked:
                 raise HTTPException(
                     status_code=423,
                     detail="Session is locked due to inactivity. Re-authentication with Secure PIN required."
@@ -683,7 +694,7 @@ async def get_current_user(
 
             last_act_dt = _parse_iso_dt(last_activity)
             inactivity_secs = int(inactivity_threshold or 0)
-            if last_act_dt and inactivity_secs > 0 and (now_utc - last_act_dt).total_seconds() > inactivity_secs:
+            if not allow_locked and last_act_dt and inactivity_secs > 0 and (now_utc - last_act_dt).total_seconds() > inactivity_secs:
                 try:
                     if str(session_id).isdigit():
                         await conn.execute(
@@ -697,7 +708,7 @@ async def get_current_user(
                     status_code=423,
                     detail="Session locked due to inactivity timeout. Re-authentication required."
                 )
-    
+
     return {
         "id": valid_user_uuid,
         "email": user_email,
@@ -706,6 +717,22 @@ async def get_current_user(
         "jti": token_jti,
         "auth_source": auth_source
     }
+
+
+async def get_current_user(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)
+) -> Dict[str, Any]:
+    """FastAPI dependency enforcing full active session verification (rejects LOCKED sessions with 423)."""
+    return await _authenticate_user_request(request, credentials, allow_locked=False)
+
+
+async def get_current_user_allow_locked(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)
+) -> Dict[str, Any]:
+    """FastAPI dependency for session unlock/logout endpoints that permits LOCKED sessions while still enforcing JWT, JTI, ownership, and expiry."""
+    return await _authenticate_user_request(request, credentials, allow_locked=True)
 
 
 def ensure_owner(requested_user_id: str, current_user: Union[Dict[str, Any], str]) -> None:

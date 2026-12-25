@@ -1,16 +1,17 @@
 'use client'
 
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import React, { useEffect, useState, useCallback, useMemo } from 'react'
 import {
   ClipboardList, Database, RefreshCw, ShieldCheck, Search,
-  Filter, ArrowUpDown, ChevronLeft, ChevronRight, Clock,
-  ShieldAlert, Activity, FileText
+  ArrowUpDown, ChevronLeft, ChevronRight, Clock,
+  ShieldAlert, ChevronDown, ChevronUp
 } from 'lucide-react'
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { extractAuditKeyValues, formatActivityLabel, formatAuditReason } from '@/lib/audit-formatter'
 
 const TIME_RANGES = [
   { id: '1h', label: '1 Hour' },
@@ -29,7 +30,15 @@ export default function AdminAuditPage() {
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc')
   const [actionFilter, setActionFilter] = useState('ALL')
   const [currentPage, setCurrentPage] = useState(1)
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const pageSize = 20
+
+  const toggleRowDetails = (rowId: string) => {
+    setExpandedIds((prev) => ({
+      ...prev,
+      [rowId]: !prev[rowId],
+    }))
+  }
 
   const fetchLogs = useCallback(async () => {
     setLoading(true)
@@ -58,20 +67,27 @@ export default function AdminAuditPage() {
     return Array.from(set).sort()
   }, [logs])
 
-  // Client-side filtering
+  // Client-side filtering (matches action, user email, user name, user ID, IP, log ID, and human-readable reason)
   const filteredLogs = useMemo(() => {
     return logs.filter((l) => {
       const action = String(l.action_type || l.action || '').toLowerCase()
       const userId = String(l.user_id || '').toLowerCase()
+      const userEmail = String(l.user_email || l.email || '').toLowerCase()
+      const userName = String(l.user_name || '').toLowerCase()
       const ip = String(l.ip_address || '').toLowerCase()
       const logId = String(l.id || '').toLowerCase()
+      const reasonText = formatAuditReason(l).toLowerCase()
       const query = search.toLowerCase().trim()
 
-      const matchesSearch = !query ||
+      const matchesSearch =
+        !query ||
         action.includes(query) ||
         userId.includes(query) ||
+        userEmail.includes(query) ||
+        userName.includes(query) ||
         ip.includes(query) ||
-        logId.includes(query)
+        logId.includes(query) ||
+        reasonText.includes(query)
 
       const matchesAction = actionFilter === 'ALL' || (l.action_type || l.action) === actionFilter
 
@@ -243,79 +259,170 @@ export default function AdminAuditPage() {
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-left text-xs">
+                <table className="w-full min-w-[920px] text-left text-xs">
                   <thead className="border-b border-white/10 bg-white/[.02] uppercase tracking-wider text-slate-400 text-[10px]">
                     <tr>
-                      <th className="px-5 py-3.5 font-semibold">Log ID</th>
-                      <th className="px-5 py-3.5 font-semibold">Action Type</th>
-                      <th className="px-5 py-3.5 font-semibold">Subject / User</th>
+                      <th className="px-5 py-3.5 font-semibold">Event ID</th>
+                      <th className="px-5 py-3.5 font-semibold">Action &amp; Reason</th>
+                      <th className="px-5 py-3.5 font-semibold">User Email &amp; ID</th>
                       <th className="px-5 py-3.5 font-semibold">Status</th>
                       <th className="px-5 py-3.5 font-semibold">Risk Level</th>
                       <th className="px-5 py-3.5 font-semibold">IP Address</th>
                       <th className="px-5 py-3.5 font-semibold">Recorded At (IST)</th>
+                      <th className="px-5 py-3.5 font-semibold">Details</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[.06]">
                     {paginatedLogs.length > 0 ? (
-                      paginatedLogs.map((log) => {
+                      paginatedLogs.map((log, idx) => {
+                        const rowKey = String(log.id || `${idx}-${log.created_at}`)
+                        const isExpanded = Boolean(expandedIds[rowKey])
                         const rawTimestamp = log.recorded_at || log.created_at || log.timestamp
                         const formattedTimestamp = formatTimestampIST(rawTimestamp)
                         const actionName = log.action_type || log.action || 'UNKNOWN'
+                        const actInfo = formatActivityLabel(actionName)
+                        const humanReason = formatAuditReason(log)
+                        const resolvedEmail = log.user_email || log.email || (log.user_id ? 'Deleted / Unavailable' : 'System')
+                        const detailPairs = extractAuditKeyValues(log.details)
 
                         return (
-                          <tr key={log.id} className="hover:bg-white/[.02] transition">
-                            <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
-                              {log.id ? String(log.id).substring(0, 8) : '—'}...
-                            </td>
-                            <td className="px-5 py-3.5 font-medium text-slate-200">
-                              <span className="font-mono text-cyan-200">{actionName}</span>
-                            </td>
-                            <td className="px-5 py-3.5 font-mono text-slate-300">
-                              {log.user_id ? String(log.user_id).substring(0, 16) : 'system'}
-                            </td>
-                            <td className="px-5 py-3.5">
-                              <span
-                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold text-[10px] ${
-                                  log.status === 'SUCCESS' || log.status === 'GRANTED' || log.status === 'ALLOW'
-                                    ? 'bg-emerald-400/10 text-emerald-300 border border-emerald-500/20'
-                                    : log.status === 'CHALLENGE' || log.status === 'STEP_UP_REQUIRED'
-                                    ? 'bg-amber-400/10 text-amber-300 border border-amber-500/20'
-                                    : 'bg-rose-400/10 text-rose-300 border border-rose-500/20'
-                                }`}
-                              >
-                                {log.status === 'SUCCESS' || log.status === 'GRANTED' || log.status === 'ALLOW' ? (
-                                  <ShieldCheck className="size-3" />
-                                ) : (
-                                  <Database className="size-3" />
-                                )}
-                                {log.status}
-                              </span>
-                            </td>
-                            <td className="px-5 py-3.5">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                  log.risk_level === 'CRITICAL' || log.risk_level === 'HIGH'
-                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                                    : log.risk_level === 'MEDIUM'
-                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                                    : 'bg-slate-800 text-slate-300'
-                                }`}
-                              >
-                                {log.risk_level || 'LOW'}
-                              </span>
-                            </td>
-                            <td className="px-5 py-3.5 font-mono text-slate-400">
-                              {log.ip_address || '127.0.0.1'}
-                            </td>
-                            <td className="px-5 py-3.5 font-mono text-slate-300 font-medium">
-                              {formattedTimestamp}
-                            </td>
-                          </tr>
+                          <React.Fragment key={rowKey}>
+                            <tr className="hover:bg-white/[.02] transition">
+                              <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                {log.id ? `${String(log.id).substring(0, 8)}...` : '—'}
+                              </td>
+                              <td className="px-5 py-3.5 max-w-sm">
+                                <div className="font-semibold text-slate-100">{actInfo.label}</div>
+                                <div className="font-mono text-[10px] text-cyan-300">{actionName}</div>
+                                <p className="mt-1 text-[11px] text-slate-300 leading-relaxed">{humanReason}</p>
+                              </td>
+                              <td className="px-5 py-3.5">
+                                <div className="font-medium text-cyan-200">{resolvedEmail}</div>
+                                <div className="font-mono text-[10px] text-slate-500">
+                                  {log.user_id ? `ID: ${String(log.user_id)}` : 'System / Admin'}
+                                </div>
+                              </td>
+                              <td className="px-5 py-3.5 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold text-[10px] ${
+                                    log.status === 'SUCCESS' || log.status === 'GRANTED' || log.status === 'ALLOW'
+                                      ? 'bg-emerald-400/10 text-emerald-300 border border-emerald-500/20'
+                                      : log.status === 'CHALLENGE' || log.status === 'STEP_UP_REQUIRED'
+                                      ? 'bg-amber-400/10 text-amber-300 border border-amber-500/20'
+                                      : 'bg-rose-400/10 text-rose-300 border border-rose-500/20'
+                                  }`}
+                                >
+                                  {log.status === 'SUCCESS' || log.status === 'GRANTED' || log.status === 'ALLOW' ? (
+                                    <ShieldCheck className="size-3" />
+                                  ) : (
+                                    <Database className="size-3" />
+                                  )}
+                                  {log.status}
+                                </span>
+                              </td>
+                              <td className="px-5 py-3.5 whitespace-nowrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                    log.risk_level === 'CRITICAL' || log.risk_level === 'HIGH'
+                                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                      : log.risk_level === 'MEDIUM'
+                                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                      : 'bg-slate-800 text-slate-300'
+                                  }`}
+                                >
+                                  {log.risk_level || 'LOW'}
+                                </span>
+                              </td>
+                              <td className="px-5 py-3.5 font-mono text-slate-400 whitespace-nowrap">
+                                {log.ip_address || '127.0.0.1'}
+                              </td>
+                              <td className="px-5 py-3.5 font-mono text-slate-300 font-medium whitespace-nowrap">
+                                {formattedTimestamp}
+                              </td>
+                              <td className="px-5 py-3.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRowDetails(rowKey)}
+                                  aria-expanded={isExpanded}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition"
+                                >
+                                  {isExpanded ? (
+                                    <>
+                                      Hide Details <ChevronUp className="size-3.5" />
+                                    </>
+                                  ) : (
+                                    <>
+                                      View Details <ChevronDown className="size-3.5" />
+                                    </>
+                                  )}
+                                </button>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr className="bg-slate-950/70">
+                                <td colSpan={8} className="px-5 py-4">
+                                  <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 space-y-3 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                                      <span className="font-semibold text-cyan-200">
+                                        Immutable Audit Record Summary — {actInfo.label}
+                                      </span>
+                                      <span className="font-mono text-[11px] text-slate-400">
+                                        Event ID: {log.event_id || log.id || 'Unavailable'}
+                                      </span>
+                                    </div>
+                                    <p className="text-slate-200 leading-relaxed">
+                                      <span className="font-semibold text-slate-400">Reason: </span>
+                                      {humanReason}
+                                    </p>
+                                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                                      <div className="rounded-lg border border-white/10 bg-slate-950/60 p-2.5">
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-500">User Email</p>
+                                        <p className="mt-0.5 text-slate-200 break-all">{resolvedEmail}</p>
+                                      </div>
+                                      <div className="rounded-lg border border-white/10 bg-slate-950/60 p-2.5">
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-500">User ID</p>
+                                        <p className="mt-0.5 font-mono text-[11px] text-slate-300 break-all">{log.user_id || 'Unavailable'}</p>
+                                      </div>
+                                      <div className="rounded-lg border border-white/10 bg-slate-950/60 p-2.5">
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-500">Event Type &amp; Action</p>
+                                        <p className="mt-0.5 text-slate-200">{actInfo.category} · <span className="font-mono text-[11px] text-cyan-300">{actionName}</span></p>
+                                      </div>
+                                      <div className="rounded-lg border border-white/10 bg-slate-950/60 p-2.5">
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-500">Timestamp (IST)</p>
+                                        <p className="mt-0.5 font-mono text-[11px] text-slate-200">{formattedTimestamp}</p>
+                                      </div>
+                                      <div className="rounded-lg border border-white/10 bg-slate-950/60 p-2.5">
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-500">IP Address</p>
+                                        <p className="mt-0.5 font-mono text-[11px] text-slate-200">{log.ip_address || 'Unavailable'}</p>
+                                      </div>
+                                      <div className="rounded-lg border border-white/10 bg-slate-950/60 p-2.5">
+                                        <p className="text-[10px] uppercase tracking-wider text-slate-500">Session ID</p>
+                                        <p className="mt-0.5 font-mono text-[11px] text-slate-200">{log.session_id != null ? `#${log.session_id}` : 'Unavailable'}</p>
+                                      </div>
+                                    </div>
+                                    {detailPairs.length > 0 && (
+                                      <div className="space-y-1.5 pt-1">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Event Details</p>
+                                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                          {detailPairs.map((pair) => (
+                                            <div key={pair.label} className="rounded-lg border border-white/10 bg-slate-950/40 px-3 py-2">
+                                              <p className="text-[10px] uppercase tracking-wider text-slate-500">{pair.label}</p>
+                                              <p className="mt-0.5 text-slate-200 break-words">{pair.value}</p>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
                         )
                       })
                     ) : (
                       <tr>
-                        <td colSpan={7} className="px-5 py-12 text-center text-slate-500">
+                        <td colSpan={8} className="px-5 py-12 text-center text-slate-500">
                           {loading ? (
                             <div className="flex items-center justify-center gap-2">
                               <RefreshCw className="size-4 animate-spin text-cyan-400" />

@@ -11,19 +11,67 @@ function ResetSecurePinContent() {
   const searchParams = useSearchParams()
   const initialEmail = searchParams.get('email') || ''
 
-  const { resetSecurePin, isLoading } = useAuthStore()
+  const { forgotSecurePin, verifySecurePinOtp, resetSecurePin, isLoading } = useAuthStore()
 
   const [email, setEmail] = useState(initialEmail)
   const [recoveryCode, setRecoveryCode] = useState('')
+  const [otpVerified, setOtpVerified] = useState(false)
+  const [verifyingOtp, setVerifyingOtp] = useState(false)
   const [newPin, setNewPin] = useState('')
   const [confirmNewPin, setConfirmNewPin] = useState('')
   const [showPin, setShowPin] = useState(false)
   const [localError, setLocalError] = useState('')
   const [localSuccess, setLocalSuccess] = useState('')
+  const [resendCooldown, setResendCooldown] = useState(0)
+  const [resending, setResending] = useState(false)
 
   useEffect(() => {
     if (initialEmail) setEmail(initialEmail)
   }, [initialEmail])
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return
+    const t = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000)
+    return () => clearTimeout(t)
+  }, [resendCooldown])
+
+  const handleResendCode = async () => {
+    if (!email.trim() || resendCooldown > 0 || resending) return
+    setLocalError('')
+    setLocalSuccess('')
+    setOtpVerified(false)
+    setResending(true)
+    try {
+      await forgotSecurePin(email.trim())
+      setLocalSuccess('A fresh 6-digit Secure PIN Reset verification code has been sent to your registered email.')
+      setResendCooldown(30)
+    } catch (err: any) {
+      setLocalError(err.message || 'Failed to resend Secure PIN Reset code.')
+    } finally {
+      setResending(false)
+    }
+  }
+
+  const handleVerifyOtp = async () => {
+    if (verifyingOtp || isLoading) return
+    setLocalError('')
+    setLocalSuccess('')
+    if (!email.trim() || !/^\d{6}$/.test(recoveryCode.trim())) {
+      setLocalError('Enter your registered email and the 6-digit Secure PIN Reset OTP.')
+      return
+    }
+    setVerifyingOtp(true)
+    try {
+      const res = await verifySecurePinOtp(email.trim(), recoveryCode.trim())
+      setOtpVerified(true)
+      setLocalSuccess(res?.message || 'Secure PIN Reset OTP verified. Set your new 6-digit Secure PIN below.')
+    } catch (err: any) {
+      setOtpVerified(false)
+      setLocalError(err.message || 'Invalid or expired Secure PIN Reset verification code.')
+    } finally {
+      setVerifyingOtp(false)
+    }
+  }
 
   const handleReset = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -132,18 +180,46 @@ function ResetSecurePinContent() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
-                  6-Digit Recovery Code
-                </label>
-                <input
-                  type="text"
-                  maxLength={6}
-                  value={recoveryCode}
-                  onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, ''))}
-                  placeholder="Enter 6-digit code"
-                  required
-                  className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-lg font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
-                />
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    6-Digit Secure PIN Reset OTP
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleResendCode}
+                    disabled={resending || resendCooldown > 0 || !email.trim()}
+                    className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 disabled:text-slate-500 disabled:cursor-not-allowed"
+                  >
+                    {resending ? 'Sending...' : resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : 'Resend OTP'}
+                  </button>
+                </div>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={recoveryCode}
+                    onChange={(e) => {
+                      setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                      setOtpVerified(false)
+                    }}
+                    placeholder="Enter 6-digit code"
+                    required
+                    className="flex-1 rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-lg font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyOtp()}
+                    disabled={verifyingOtp || isLoading || recoveryCode.length !== 6 || !email.trim()}
+                    className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                      otpVerified
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : 'border-cyan-400/40 bg-cyan-400/10 text-cyan-200 hover:bg-cyan-400/20'
+                    }`}
+                  >
+                    {verifyingOtp ? 'Verifying...' : otpVerified ? 'Verified' : 'Verify OTP'}
+                  </button>
+                </div>
               </div>
 
               <div>

@@ -10,43 +10,7 @@ import Navbar from '@/components/navbar'
 import { useAuthStore } from '@/lib/auth-store'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
-
-const ACTIVITY_LABELS: Record<string, { label: string; category: string }> = {
-  USER_REGISTERED: { label: 'Account Registration', category: 'Registration' },
-  EMAIL_VERIFIED: { label: 'Email Verification', category: 'Registration' },
-  EMAIL_VERIFIED_CODE: { label: 'Email Verification Code Confirmed', category: 'Registration' },
-  LOGIN_SUCCESS: { label: 'User Login', category: 'Authentication' },
-  LOGIN_SUCCESS_MFA_COMPLETED: { label: 'MFA-Verified Login', category: 'MFA Verification' },
-  LOGIN_FAILED: { label: 'Failed Login Attempt', category: 'Security Alert' },
-  LOGIN_DENIED_BY_POLICY: { label: 'Login Restricted by Policy', category: 'Security Alert' },
-  LOGOUT: { label: 'User Logout', category: 'Session Termination' },
-  USER_LOGOUT: { label: 'User Logout', category: 'Session Termination' },
-  PASSWORD_RESET_SUCCESS: { label: 'Password Reset Completed', category: 'Account Recovery' },
-  PASSWORD_CHANGED: { label: 'Password Changed', category: 'Password Changes' },
-  SECURE_PIN_CONFIGURED: { label: 'Secure PIN Setup', category: 'PIN Setup & Verification' },
-  PIN_SETUP_TOKEN_ISSUED: { label: 'PIN Setup Token Issued', category: 'PIN Setup & Verification' },
-  PIN_SETUP_TOKEN_DENIED: { label: 'PIN Setup Token Denied', category: 'Security Alert' },
-  PIN_VERIFIED: { label: 'Secure PIN Verified', category: 'PIN Setup & Verification' },
-  PIN_VERIFICATION_FAILED: { label: 'Secure PIN Verification Failed', category: 'Security Alert' },
-  PIN_CHANGED_BY_USER: { label: 'Secure PIN Updated', category: 'PIN Setup & Verification' },
-  PIN_RESET_SUCCESS: { label: 'Secure PIN Recovered', category: 'Account Recovery' },
-  MFA_VERIFIED: { label: 'MFA Factor Verified', category: 'MFA Verification' },
-  MFA_STEP_UP_VERIFIED: { label: 'Step-Up MFA Verified', category: 'MFA Verification' },
-  SESSION_CREATED: { label: 'Session Created', category: 'Session Lifecycle' },
-  SESSION_REVOKED: { label: 'Session Terminated', category: 'Session Termination' },
-  SESSION_LOCKED_INACTIVITY: { label: 'Session Locked (Inactivity)', category: 'Security Alert' },
-  DEVICE_REGISTERED: { label: 'Device Registered', category: 'Device Registration' },
-  PROFILE_UPDATED: { label: 'Security Profile Updated', category: 'Account Activity' },
-}
-
-function formatActivityInfo(actionRaw: string) {
-  const key = String(actionRaw || 'ACCOUNT_ACTIVITY').toUpperCase()
-  if (ACTIVITY_LABELS[key]) return ACTIVITY_LABELS[key]
-  return {
-    label: key.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
-    category: key.includes('ALERT') || key.includes('FAIL') || key.includes('DENY') ? 'Security Alert' : 'Account Activity',
-  }
-}
+import { extractAuditKeyValues, formatActivityLabel, formatAuditReason } from '@/lib/audit-formatter'
 
 export default function UserAuditActivitiesPage() {
   const { user, logout, loadUser } = useAuthStore()
@@ -55,7 +19,11 @@ export default function UserAuditActivitiesPage() {
   const [activities, setActivities] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
 
   useEffect(() => {
     void loadUser()
@@ -252,13 +220,11 @@ export default function UserAuditActivitiesPage() {
               <tbody className="divide-y divide-white/[.06]">
                 {filteredActivities.length > 0 ? (
                   filteredActivities.map((item: any) => {
-                    const isExpanded = expandedId === item.id
+                    const isExpanded = Boolean(expandedIds[item.id])
                     const statusStr = String(item.status || 'SUCCESS').toUpperCase()
-                    const info = formatActivityInfo(item.action_type || item.action)
-                    const hasDetails =
-                      item.details &&
-                      ((typeof item.details === 'object' && Object.keys(item.details).length > 0) ||
-                        (typeof item.details === 'string' && item.details.trim() !== '' && item.details.trim() !== '{}'))
+                    const info = formatActivityLabel(item.action_type || item.action)
+                    const humanReason = formatAuditReason(item)
+                    const detailPairs = extractAuditKeyValues(item.details)
 
                     return (
                       <React.Fragment key={item.id}>
@@ -293,32 +259,43 @@ export default function UserAuditActivitiesPage() {
                           <td className="px-5 py-3.5 font-mono text-slate-400">
                             {item.ip_address || 'Unavailable'}
                           </td>
-                          <td className="px-5 py-3.5">
-                            {hasDetails ? (
-                              <button
-                                type="button"
-                                onClick={() => setExpandedId(isExpanded ? null : item.id)}
-                                className="rounded px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-400/10 transition"
-                              >
-                                {isExpanded ? 'Hide' : 'View'}
-                              </button>
-                            ) : (
-                              <span className="text-slate-500">None</span>
-                            )}
+                          <td className="px-5 py-3.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpanded(item.id)}
+                              className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition"
+                            >
+                              {isExpanded ? 'Hide' : 'View'}
+                            </button>
                           </td>
                         </tr>
-                        {isExpanded && hasDetails && (
+                        {isExpanded && (
                           <tr className="bg-slate-950/60">
                             <td colSpan={7} className="px-5 py-4">
-                              <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 font-mono text-[11px] text-slate-300 space-y-2">
-                                <p className="text-xs font-bold uppercase tracking-wider text-cyan-200 flex items-center gap-1.5">
-                                  <Activity className="size-3.5" /> Stored Activity Record Details
-                                </p>
-                                <pre className="overflow-x-auto whitespace-pre-wrap">
-                                  {typeof item.details === 'string'
-                                    ? item.details
-                                    : JSON.stringify(item.details, null, 2)}
-                                </pre>
+                              <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 text-xs text-slate-300 space-y-3">
+                                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                                  <p className="text-xs font-bold uppercase tracking-wider text-cyan-200 flex items-center gap-1.5">
+                                    <Activity className="size-3.5" /> Activity Explanation &amp; Details
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleExpanded(item.id)}
+                                    className="rounded-lg border border-white/10 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:text-white transition"
+                                  >
+                                    Hide
+                                  </button>
+                                </div>
+                                <p className="text-slate-100 leading-relaxed">{humanReason}</p>
+                                {detailPairs.length > 0 && (
+                                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+                                    {detailPairs.map((pair) => (
+                                      <div key={pair.label} className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{pair.label}</p>
+                                        <p className="mt-0.5 text-xs text-slate-200 break-words">{pair.value}</p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             </td>
                           </tr>

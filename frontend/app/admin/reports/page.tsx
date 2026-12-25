@@ -3,13 +3,10 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   FileDown,
-  Clock,
-  Calendar,
   FileSpreadsheet,
-  FileCode,
+  FileText,
   ShieldCheck,
   RefreshCw,
-  Users,
   CheckCircle2,
   AlertCircle
 } from 'lucide-react'
@@ -18,13 +15,14 @@ import AdminSidebar from '@/components/admin/admin-sidebar'
 import AdminHeader from '@/components/admin/admin-header'
 import { apiClient } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatActivityLabel, formatReportStatementPreview } from '@/lib/audit-formatter'
 
 type PeriodType = 'hour' | 'day' | 'month' | 'custom'
-type FormatType = 'csv' | 'json'
+type FormatType = 'pdf' | 'csv'
 
 export default function AdminReportsPage() {
   const [period, setPeriod] = useState<PeriodType>('day')
-  const [format, setFormat] = useState<FormatType>('csv')
+  const [format, setFormat] = useState<FormatType>('pdf')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [selectedUser, setSelectedUser] = useState('')
@@ -82,7 +80,20 @@ export default function AdminReportsPage() {
         period === 'custom' ? endDate : undefined
       )
 
-      if (format === 'csv') {
+      if (format === 'pdf') {
+        const blob = new Blob([res.data], { type: 'application/pdf' })
+        const url = window.URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.setAttribute(
+          'download',
+          `user_activity_statement_${period}_${new Date().toISOString().slice(0, 10)}.pdf`
+        )
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        window.URL.revokeObjectURL(url)
+      } else {
         const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' })
         const url = window.URL.createObjectURL(blob)
         const link = document.createElement('a')
@@ -95,23 +106,9 @@ export default function AdminReportsPage() {
         link.click()
         link.remove()
         window.URL.revokeObjectURL(url)
-      } else {
-        const jsonStr = JSON.stringify(res.data, null, 2)
-        const blob = new Blob([jsonStr], { type: 'application/json' })
-        const url = window.URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = url
-        link.setAttribute(
-          'download',
-          `user_activity_statement_${period}_${new Date().toISOString().slice(0, 10)}.json`
-        )
-        document.body.appendChild(link)
-        link.click()
-        link.remove()
-        window.URL.revokeObjectURL(url)
       }
 
-      setSuccessMsg(`User activity statement (${period}) downloaded successfully.`)
+      setSuccessMsg(`User activity statement (${period}, ${format.toUpperCase()}) downloaded successfully.`)
       setTimeout(() => setSuccessMsg(null), 5000)
     } catch (err: any) {
       setErrorMsg('Failed to download activity statement. Check backend connection.')
@@ -261,6 +258,17 @@ export default function AdminReportsPage() {
                   <div className="grid grid-cols-2 gap-2 mb-3">
                     <button
                       type="button"
+                      onClick={() => setFormat('pdf')}
+                      className={`flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl border transition ${
+                        format === 'pdf'
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-slate-900 border-white/10 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <FileText className="size-3.5" /> PDF Format
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setFormat('csv')}
                       className={`flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl border transition ${
                         format === 'csv'
@@ -269,17 +277,6 @@ export default function AdminReportsPage() {
                       }`}
                     >
                       <FileSpreadsheet className="size-3.5" /> CSV Format
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormat('json')}
-                      className={`flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl border transition ${
-                        format === 'json'
-                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                          : 'bg-slate-900 border-white/10 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      <FileCode className="size-3.5" /> JSON Format
                     </button>
                   </div>
 
@@ -330,49 +327,54 @@ export default function AdminReportsPage() {
                   </thead>
                   <tbody className="divide-y divide-white/[.06]">
                     {previewRecords.length > 0 ? (
-                      previewRecords.map((r, i) => (
-                        <tr key={r.event_id || i} className="hover:bg-white/[.02]">
-                          <td className="px-5 py-3 font-mono text-slate-400">
-                            {formatTimestampIST(r.timestamp)}
-                          </td>
-                          <td className="px-5 py-3 font-mono text-cyan-300">
-                            {r.email || r.user_id || 'System'}
-                          </td>
-                          <td className="px-5 py-3 font-medium text-slate-200">
-                            {r.action}
-                          </td>
-                          <td className="px-5 py-3">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                r.status === 'SUCCESS'
-                                  ? 'bg-emerald-400/10 text-emerald-300'
-                                  : 'bg-rose-400/10 text-rose-300'
-                              }`}
-                            >
-                              {r.status}
-                            </span>
-                          </td>
-                          <td className="px-5 py-3">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] ${
-                                r.risk_level === 'CRITICAL' || r.risk_level === 'HIGH'
-                                  ? 'bg-rose-500/20 text-rose-300'
-                                  : r.risk_level === 'MEDIUM'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-slate-800 text-slate-300'
-                              }`}
-                            >
-                              {r.risk_level || 'LOW'}
-                            </span>
-                          </td>
-                          <td className="px-5 py-3 font-mono text-slate-400">
-                            {r.ip_address || '127.0.0.1'}
-                          </td>
-                          <td className="px-5 py-3 text-slate-400 truncate max-w-xs">
-                            {typeof r.details === 'object' ? JSON.stringify(r.details) : String(r.details || '-')}
-                          </td>
-                        </tr>
-                      ))
+                      previewRecords.map((r, i) => {
+                        const actionInfo = formatActivityLabel(r.action)
+                        const previewSummary = formatReportStatementPreview(r)
+                        return (
+                          <tr key={r.event_id || i} className="hover:bg-white/[.02]">
+                            <td className="px-5 py-3 font-mono text-slate-400 whitespace-nowrap">
+                              {formatTimestampIST(r.timestamp)}
+                            </td>
+                            <td className="px-5 py-3 font-mono text-cyan-300">
+                              {r.email || r.user_id || 'System'}
+                            </td>
+                            <td className="px-5 py-3 font-medium text-slate-200">
+                              <div>{actionInfo.label}</div>
+                              <span className="font-mono text-[10px] text-slate-500">{r.action}</span>
+                            </td>
+                            <td className="px-5 py-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  r.status === 'SUCCESS'
+                                    ? 'bg-emerald-400/10 text-emerald-300'
+                                    : 'bg-rose-400/10 text-rose-300'
+                                }`}
+                              >
+                                {r.status}
+                              </span>
+                            </td>
+                            <td className="px-5 py-3">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] ${
+                                  r.risk_level === 'CRITICAL' || r.risk_level === 'HIGH'
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : r.risk_level === 'MEDIUM'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-slate-800 text-slate-300'
+                                }`}
+                              >
+                                {r.risk_level || 'LOW'}
+                              </span>
+                            </td>
+                            <td className="px-5 py-3 font-mono text-slate-400 whitespace-nowrap">
+                              {r.ip_address || '127.0.0.1'}
+                            </td>
+                            <td className="px-5 py-3 text-slate-300 max-w-md leading-relaxed">
+                              {previewSummary}
+                            </td>
+                          </tr>
+                        )
+                      })
                     ) : (
                       <tr>
                         <td colSpan={7} className="px-5 py-8 text-center text-slate-500">

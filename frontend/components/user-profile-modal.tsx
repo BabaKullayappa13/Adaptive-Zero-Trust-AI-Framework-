@@ -1,14 +1,16 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
 import {
-  User, Shield, KeyRound, Smartphone, History, FileText, LogOut,
+  User, Shield, KeyRound, Smartphone, History, LogOut,
   X, CheckCircle, AlertTriangle, Lock, RefreshCw, Laptop, Clock, Save,
   Fingerprint, Trash2, Plus
 } from 'lucide-react'
 import apiClient, { getApiErrorMessage } from '@/lib/api'
 import { useAuthStore } from '@/lib/auth-store'
 import { formatTimestampIST } from '@/lib/date-utils'
+import { formatActivityLabel, formatAuditReason } from '@/lib/audit-formatter'
 
 interface UserProfileModalProps {
   isOpen: boolean
@@ -25,7 +27,6 @@ type TabType =
   | 'mfa-settings'
   | 'devices-sessions'
   | 'activity-history'
-  | 'policy-activity'
 
 export default function UserProfileModal({ isOpen, onClose, userName, userEmail, onLogout }: UserProfileModalProps) {
   const { user: storeUser, updateUserProfileLocal } = useAuthStore()
@@ -36,7 +37,6 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
   const [sessions, setSessions] = useState<any[]>([])
   const [devices, setDevices] = useState<any[]>([])
   const [securityEvents, setSecurityEvents] = useState<any[]>([])
-  const [policyLogs, setPolicyLogs] = useState<any[]>([])
   const [editName, setEditName] = useState('')
   const [updateMsg, setUpdateMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [inactivityThreshold, setInactivityThreshold] = useState<number>(600)
@@ -44,25 +44,7 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
   const resolvedName = profileData?.name || userName || storeUser?.name || ''
   const resolvedEmail = profileData?.email || userEmail || storeUser?.email || ''
 
-  useEffect(() => {
-    if (isOpen) {
-      loadProfile()
-    }
-  }, [isOpen])
-
-  useEffect(() => {
-    if (isOpen) {
-      if (activeTab === 'devices-sessions') {
-        loadSessionsAndDevices()
-      } else if (activeTab === 'activity-history') {
-        loadActivityHistory()
-      } else if (activeTab === 'policy-activity') {
-        loadPolicyActivity()
-      }
-    }
-  }, [activeTab, isOpen])
-
-  const loadProfile = async () => {
+  const loadProfile = useCallback(async () => {
     setLoading(true)
     setProfileError(null)
     try {
@@ -84,15 +66,15 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
     } catch (err) {
       console.error('Failed to load profile:', err)
       setProfileError(getApiErrorMessage(err, 'Unable to load latest security profile from backend.'))
-      if (!editName && (userName || storeUser?.name)) {
-        setEditName(userName || storeUser?.name || '')
+      if (userName || storeUser?.name) {
+        setEditName((prev) => prev || userName || storeUser?.name || '')
       }
     } finally {
       setLoading(false)
     }
-  }
+  }, [userName, storeUser?.name, updateUserProfileLocal])
 
-  const loadSessionsAndDevices = async () => {
+  const loadSessionsAndDevices = useCallback(async () => {
     try {
       const [sRes, dRes] = await Promise.all([
         apiClient.getUserSessions().catch(() => ({ data: [] })),
@@ -103,25 +85,32 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
     } catch (e) {
       console.error(e)
     }
-  }
+  }, [])
 
-  const loadActivityHistory = async () => {
+  const loadActivityHistory = useCallback(async () => {
     try {
       const res = await apiClient.getSecurityEvents('1m', 30)
       setSecurityEvents(res.data?.events || [])
     } catch (e) {
       console.error(e)
     }
-  }
+  }, [])
 
-  const loadPolicyActivity = async () => {
-    try {
-      const res = await apiClient.getPolicyAuditLogs({ time_range: '1m', limit: 30 })
-      setPolicyLogs(res.data?.logs || [])
-    } catch (e) {
-      console.error(e)
+  useEffect(() => {
+    if (isOpen) {
+      void loadProfile()
     }
-  }
+  }, [isOpen, loadProfile])
+
+  useEffect(() => {
+    if (isOpen) {
+      if (activeTab === 'devices-sessions') {
+        void loadSessionsAndDevices()
+      } else if (activeTab === 'activity-history') {
+        void loadActivityHistory()
+      }
+    }
+  }, [activeTab, isOpen, loadSessionsAndDevices, loadActivityHistory])
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -169,7 +158,6 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
     { id: 'mfa-settings', label: 'MFA Settings', icon: KeyRound },
     { id: 'devices-sessions', label: 'Device & Sessions', icon: Smartphone },
     { id: 'activity-history', label: 'Activity History', icon: History },
-    { id: 'policy-activity', label: 'Policy Activity', icon: FileText },
   ]
 
   return (
@@ -297,12 +285,31 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-500">Account Registration Date</span>
+                    <p className="text-xs text-slate-300">
+                      {profileData?.created_at || storeUser?.created_at
+                        ? formatTimestampIST(profileData?.created_at || storeUser?.created_at)
+                        : loading
+                        ? 'Loading...'
+                        : 'Unavailable'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
                     <span className="text-[10px] uppercase tracking-wider text-slate-500">Last Successful Login</span>
                     <p className="text-xs text-slate-300">{profileData?.last_successful_login ? formatTimestampIST(profileData.last_successful_login) : 'Active session'}</p>
                   </div>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
                     <span className="text-[10px] uppercase tracking-wider text-slate-500">Last Failed Login</span>
                     <p className="text-xs text-slate-300">{profileData?.last_failed_login ? formatTimestampIST(profileData.last_failed_login) : 'None recorded'}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-3.5 space-y-1">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-500">Role &amp; Permissions</span>
+                    <p className="text-xs font-semibold text-cyan-300 uppercase">{profileData?.role || storeUser?.role || 'operator'}</p>
+                    <p className="text-[11px] text-slate-400">
+                      {Array.isArray(profileData?.permissions) && profileData.permissions.length > 0
+                        ? profileData.permissions.slice(0, 2).join(' · ')
+                        : 'Standard Authenticated Access'}
+                    </p>
                   </div>
                 </div>
 
@@ -471,19 +478,28 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
                 </div>
 
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/40 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/40 p-3.5">
                     <div className="flex items-center gap-3">
                       <div className="rounded-lg bg-cyan-500/10 p-2 text-cyan-400">
                         <KeyRound className="size-4" />
                       </div>
                       <div>
                         <p className="text-xs font-semibold text-slate-200">Cryptographic Secret PIN</p>
-                        <p className="text-[11px] text-slate-400">4-8 digit zero-trust PIN verified via salted bcrypt hash.</p>
+                        <p className="text-[11px] text-slate-400">6-digit zero-trust PIN verified via salted bcrypt hash.</p>
                       </div>
                     </div>
-                    <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                      ACTIVE
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        ACTIVE
+                      </span>
+                      <Link
+                        href={resolvedEmail ? `/forgot-secure-pin?email=${encodeURIComponent(resolvedEmail)}` : '/forgot-secure-pin'}
+                        onClick={onClose}
+                        className="rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-400/20 transition"
+                      >
+                        Reset Secure PIN
+                      </Link>
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/40 p-3.5">
@@ -599,63 +615,26 @@ export default function UserProfileModal({ isOpen, onClose, userName, userEmail,
                   <p className="text-xs text-slate-500 py-4 text-center">Insufficient historical data for this period.</p>
                 ) : (
                   <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {securityEvents.map((evt) => (
-                      <div key={evt.id} className="rounded-xl border border-slate-800/80 bg-slate-900/40 p-3 text-xs space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-200">{evt.action}</span>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            evt.status === 'SUCCESS' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
-                          }`}>{evt.status}</span>
+                    {securityEvents.map((evt) => {
+                      const actInfo = formatActivityLabel(evt.action)
+                      const humanDesc = formatAuditReason(evt)
+                      return (
+                        <div key={evt.id} className="rounded-xl border border-slate-800/80 bg-slate-900/40 p-3 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-200">{actInfo.label}</span>
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              evt.status === 'SUCCESS' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
+                            }`}>{evt.status}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">{humanDesc}</p>
+                          <div className="flex items-center gap-3 text-[10px] text-slate-400">
+                            <span>Risk: {evt.risk_level}</span>
+                            <span>Trust: {evt.trust_level}</span>
+                            <span className="ml-auto">{formatTimestampIST(evt.timestamp)}</span>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                          <span>Risk: {evt.risk_level}</span>
-                          <span>Trust: {evt.trust_level}</span>
-                          <span className="ml-auto">{formatTimestampIST(evt.timestamp)}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* TAB 7: POLICY ACTIVITY */}
-            {activeTab === 'policy-activity' && (
-              <div className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                    <FileText className="size-4 text-cyan-400" />
-                    Policy Activity Logs
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Zero-Trust policy decisions evaluated against your requested actions.
-                  </p>
-                </div>
-
-                {policyLogs.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-4 text-center">No policy evaluations logged for this account.</p>
-                ) : (
-                  <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {policyLogs.map((log) => (
-                      <div key={log.id} className="rounded-xl border border-slate-800/80 bg-slate-900/40 p-3 text-xs space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-200">Resource: {log.resource}</span>
-                          <span className={`px-2.5 py-0.5 rounded font-bold text-[10px] ${
-                            log.decision === 'ALLOW' ? 'bg-emerald-500/20 text-emerald-300' : (
-                              log.decision === 'CHALLENGE' ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-300'
-                            )
-                          }`}>
-                            {log.decision}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400">{log.reason}</p>
-                        <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 border-t border-slate-800/60">
-                          <span>Policy: {log.policy_version}</span>
-                          <span>Environment: {log.gateway_environment?.toUpperCase()}</span>
-                          <span>{formatTimestampIST(log.timestamp)}</span>
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
               </div>

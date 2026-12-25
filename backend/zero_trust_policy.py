@@ -13,13 +13,15 @@ class ZeroTrustPolicyEngine:
     def __init__(self, db_connect_func):
         self.db_connect = db_connect_func
 
-    async def get_active_policies(self) -> List[Dict[str, Any]]:
-        """Get all enabled policies with their associated rules"""
+    async def get_active_policies(self, include_disabled: bool = False) -> List[Dict[str, Any]]:
+        """Get configured policies with their associated rules"""
         async with self.db_connect() as conn:
+            where_sql = "" if include_disabled else "WHERE enabled = TRUE"
             res = await conn.execute(
-                """SELECT id, name, description, policy_type, priority, enabled, created_at 
+                f"""SELECT id, name, description, policy_type, priority, enabled, created_at,
+                           min_trust_score, max_risk_score
                    FROM trust_policies 
-                   WHERE enabled = TRUE
+                   {where_sql}
                    ORDER BY priority ASC, id ASC"""
             )
             policies = await res.fetchall()
@@ -36,24 +38,40 @@ class ZeroTrustPolicyEngine:
                 )
                 rules = await r_res.fetchall()
 
+                min_trust = None
+                max_risk = None
+                try:
+                    if len(p) > 7 and p[7] is not None:
+                        min_trust = float(p[7])
+                except (TypeError, ValueError):
+                    min_trust = None
+                try:
+                    if len(p) > 8 and p[8] is not None:
+                        max_risk = float(p[8])
+                except (TypeError, ValueError):
+                    max_risk = None
+
                 result.append({
+                    "id": p_id,
                     "policy_id": p_id,
-                    "name": str(p[1]),
+                    "name": str(p[1] or f"Policy #{p_id}"),
                     "description": str(p[2] or ""),
                     "policy_type": str(p[3] or "adaptive_mfa"),
-                    "priority": int(p[4] or 10),
-                    "enabled": bool(p[5]),
-                    "created_at": str(p[6]),
+                    "priority": int(p[4]) if p[4] is not None else 10,
+                    "enabled": bool(p[5]) if p[5] is not None else True,
+                    "created_at": str(p[6]) if p[6] is not None else None,
+                    "min_trust_score": min_trust,
+                    "max_risk_score": max_risk,
                     "rules": [
                         {
                             "rule_id": int(r[0]),
-                            "rule_name": str(r[1]),
-                            "condition_type": str(r[2]),
-                            "condition_value": str(r[3]),
-                            "action": str(r[4]),
-                            "severity": str(r[5])
+                            "rule_name": str(r[1] or "Rule"),
+                            "condition_type": str(r[2] or "risk_score_threshold"),
+                            "condition_value": str(r[3] or ""),
+                            "action": str(r[4] or "ALLOW"),
+                            "severity": str(r[5] or "low")
                         }
-                        for r in rules
+                        for r in (rules or [])
                     ]
                 })
 

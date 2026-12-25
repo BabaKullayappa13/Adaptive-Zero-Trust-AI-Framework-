@@ -55,13 +55,13 @@ class IEEEBaselineComparison:
 
         comparison_metrics = {
             "authentication_accuracy": {
-                "name": "Authentication Accuracy (Synthetic Benchmark Split)",
+                "name": "Classification Accuracy (CICIDS2017 Test Split)",
                 "base_paper": 92.4,
                 "ieee_baseline": 92.0,
                 "proposed_framework": float(acc),
                 "unit": "%",
                 "higher_is_better": True,
-                "description": "Measured accuracy on held-out test split against published base paper figure",
+                "description": "Measured accuracy on held-out CICIDS2017 test split against published base paper figure",
             },
             "unauthorized_detection_rate": {
                 "name": "Unauthorized Access Detection (Recall)",
@@ -135,7 +135,7 @@ class IEEEBaselineComparison:
             "proposed_project": "Adaptive Zero Trust-AI Framework for Continuous Multi-Factor Authentication in Hybrid Cloud Security",
             "best_model_used": eval_data.get("best_model"),
             "dataset": eval_data.get("dataset"),
-            "dataset_type": "synthetic_benchmark",
+            "dataset_type": eval_data.get("dataset_type", "cleaned_unified_dataset"),
             "average_improvement_percent": round(avg_improvement, 1),
             "compliance_status": "EVALUATED",
             "evaluation_date": eval_data.get("evaluation_timestamp"),

@@ -32,6 +32,7 @@ export const ADMIN_NAV_ITEMS: NavItem[] = [
   { href: '/admin/users', label: 'Users & Identities', icon: Users },
   { href: '/admin/sessions', label: 'Active Sessions', icon: Radio },
   { href: '/admin/performance', label: 'Cloud Gateways', icon: CloudCog },
+  { href: '/admin/xai', label: 'AI & Dataset Intel', icon: BrainCircuit },
   { href: '/admin/audit', label: 'Audit', icon: ClipboardList },
   { href: '/admin/reports', label: 'Reports / Settings', icon: FileDown }
 ]

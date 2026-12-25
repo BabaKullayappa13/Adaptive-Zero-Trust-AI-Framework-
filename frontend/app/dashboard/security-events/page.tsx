@@ -9,6 +9,8 @@ import {
 import Navbar from '@/components/navbar'
 import { useAuthStore } from '@/lib/auth-store'
 import { apiClient } from '@/lib/api'
+import { formatTimestampIST } from '@/lib/date-utils'
+import { extractAuditKeyValues, formatActivityLabel, formatAuditReason } from '@/lib/audit-formatter'
 
 export default function SecurityEventsPage() {
   const { user, logout, loadUser } = useAuthStore()
@@ -181,15 +183,19 @@ export default function SecurityEventsPage() {
                     const status = String(evt.status || '').toUpperCase()
                     const isSuccess = status === 'SUCCESS' || status === 'ALLOW'
                     const isChallenge = status === 'CHALLENGE' || status === 'CHALLENGED'
+                    const activityMeta = formatActivityLabel(evt.action)
+                    const humanExplanation = formatAuditReason(evt)
+                    const detailPairs = extractAuditKeyValues(evt.details)
 
                     return (
                       <React.Fragment key={evt.id}>
                         <tr className="hover:bg-white/[.02] transition-colors">
                           <td className="px-5 py-3.5 font-mono text-slate-400 whitespace-nowrap">
-                            {new Date(evt.timestamp).toLocaleString()}
+                            {formatTimestampIST(evt.timestamp)}
                           </td>
                           <td className="px-5 py-3.5 font-semibold text-slate-100">
-                            {String(evt.action || '').replace(/_/g, ' ')}
+                            <div>{activityMeta.label}</div>
+                            <span className="font-mono text-[10px] text-slate-500">{evt.action}</span>
                           </td>
                           <td className="px-5 py-3.5 whitespace-nowrap">
                             <span
@@ -226,8 +232,9 @@ export default function SecurityEventsPage() {
                           </td>
                           <td className="px-5 py-3.5">
                             <button
+                              type="button"
                               onClick={() => setExpandedId(isExpanded ? null : evt.id)}
-                              className="rounded px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-400/10 transition"
+                              className="rounded px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-400/10 transition"
                             >
                               {isExpanded ? 'Hide' : 'Inspect'}
                             </button>
@@ -236,13 +243,44 @@ export default function SecurityEventsPage() {
                         {isExpanded && (
                           <tr className="bg-slate-950/60">
                             <td colSpan={7} className="px-5 py-4">
-                              <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 font-mono text-[11px] text-slate-300">
-                                <p className="mb-2 text-xs font-bold uppercase tracking-wider text-cyan-200">
-                                  Event Inspection Trace
-                                </p>
-                                <pre className="overflow-x-auto whitespace-pre-wrap">
-                                  {JSON.stringify(evt.details || {}, null, 2)}
-                                </pre>
+                              <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 text-xs text-slate-200 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                                  <p className="text-xs font-bold uppercase tracking-wider text-cyan-200">
+                                    Security Event Details · {activityMeta.category}
+                                  </p>
+                                  <span className="font-mono text-[11px] text-slate-400">
+                                    {formatTimestampIST(evt.timestamp)}
+                                  </span>
+                                </div>
+                                <p className="text-xs leading-relaxed text-slate-200">{humanExplanation}</p>
+                                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                                  <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Event Type</p>
+                                    <p className="mt-0.5 text-xs font-semibold text-slate-100">{activityMeta.label}</p>
+                                  </div>
+                                  <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Security Status</p>
+                                    <p className="mt-0.5 text-xs font-semibold text-cyan-300">{status}</p>
+                                  </div>
+                                  <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Risk &amp; Trust</p>
+                                    <p className="mt-0.5 text-xs font-semibold text-emerald-300">{evt.risk_level || 'LOW'} / {evt.trust_level || 'NORMAL'}</p>
+                                  </div>
+                                  <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Source IP</p>
+                                    <p className="mt-0.5 font-mono text-xs text-slate-200">{evt.ip_address || '127.0.0.1'}</p>
+                                  </div>
+                                </div>
+                                {detailPairs.length > 0 && (
+                                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+                                    {detailPairs.map((pair) => (
+                                      <div key={pair.label} className="rounded-lg border border-white/10 bg-slate-950/40 px-3 py-2">
+                                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{pair.label}</p>
+                                        <p className="mt-0.5 text-xs text-slate-200 break-words">{pair.value}</p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             </td>
                           </tr>

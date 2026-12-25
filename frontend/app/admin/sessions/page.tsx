@@ -1,14 +1,13 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
 import {
   Radio,
   RefreshCw,
-  ShieldCheck,
-  ShieldAlert,
   AlertTriangle,
-  Clock,
-  Laptop
+  Search,
+  X,
+  ArrowUpDown,
 } from 'lucide-react'
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
@@ -21,23 +20,57 @@ export default function AdminSessionsPage() {
   const [sessions, setSessions] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc')
 
-  const fetchSessions = useCallback(async () => {
+  const fetchSessions = useCallback(async (queryText: string = searchQuery, order: 'asc' | 'desc' = sortOrder) => {
     setLoading(true)
     setFetchError(null)
     try {
-      const res = await apiClient.getAdminSessions()
-      setSessions(res.data || [])
+      const res = await apiClient.getAdminSessions({
+        search: queryText.trim() || undefined,
+        sortOrder: order,
+        limit: 250,
+      })
+      const rows = Array.isArray(res.data) ? res.data : []
+      // Enforce consistent numerical ordering by numeric session_id
+      rows.sort((a: any, b: any) =>
+        order === 'asc'
+          ? Number(a.session_id) - Number(b.session_id)
+          : Number(b.session_id) - Number(a.session_id)
+      )
+      setSessions(rows)
     } catch (err) {
       setFetchError(getApiErrorMessage(err, 'Failed to load active sessions.'))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [searchQuery, sortOrder])
 
   useEffect(() => {
-    void fetchSessions()
-  }, [fetchSessions])
+    const timer = setTimeout(() => {
+      void fetchSessions(searchQuery, sortOrder)
+    }, 180)
+    return () => clearTimeout(timer)
+  }, [searchQuery, sortOrder, fetchSessions])
+
+  const displayedSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    const filtered = !q
+      ? sessions
+      : sessions.filter((s) => {
+          const uname = String(s.user_name || '').toLowerCase()
+          const email = String(s.email || '').toLowerCase()
+          const uid = String(s.user_id || '').toLowerCase()
+          const sid = String(s.session_id ?? '').toLowerCase()
+          return uname.includes(q) || email.includes(q) || uid.includes(q) || sid.includes(q)
+        })
+    return [...filtered].sort((a, b) =>
+      sortOrder === 'asc'
+        ? Number(a.session_id) - Number(b.session_id)
+        : Number(b.session_id) - Number(a.session_id)
+    )
+  }, [sessions, searchQuery, sortOrder])
 
   return (
     <>
@@ -54,7 +87,15 @@ export default function AdminSessionsPage() {
             >
               <button
                 type="button"
-                onClick={() => void fetchSessions()}
+                onClick={() => setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-slate-900/60 px-3.5 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 transition"
+              >
+                <ArrowUpDown className="size-3.5" />
+                Session ID: {sortOrder === 'asc' ? 'Ascending (1, 2, 3...)' : 'Descending'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void fetchSessions(searchQuery, sortOrder)}
                 disabled={loading}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-4 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200 transition disabled:opacity-50"
               >
@@ -68,7 +109,7 @@ export default function AdminSessionsPage() {
                 <span>{fetchError}</span>
                 <button
                   type="button"
-                  onClick={() => void fetchSessions()}
+                  onClick={() => void fetchSessions(searchQuery, sortOrder)}
                   className="rounded-lg border border-rose-400/40 px-3 py-1 font-semibold hover:bg-rose-500/20"
                 >
                   Retry
@@ -77,21 +118,42 @@ export default function AdminSessionsPage() {
             )}
 
             <section className="soc-panel overflow-hidden">
-              <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div className="p-5 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h2 className="text-base font-semibold text-white">Live Session Inventory</h2>
                   <p className="text-xs text-slate-400 mt-1">
-                    {sessions.filter((s) => s.is_active).length} active sessions currently established
+                    {displayedSessions.filter((s) => s.is_active).length} active · Showing {displayedSessions.length} matching sessions
                   </p>
+                </div>
+                <div className="relative max-w-sm w-full">
+                  <Search className="size-4 text-slate-500 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    aria-label="Search sessions by username, email, user ID, or session ID"
+                    placeholder="Search username, email, user ID, session ID..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full bg-slate-900 border border-white/10 rounded-xl pl-9 pr-16 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear session search"
+                      className="absolute right-2 top-1 inline-flex items-center gap-1 rounded-lg border border-white/10 bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300 hover:text-white"
+                    >
+                      <X className="size-3" /> Clear
+                    </button>
+                  )}
                 </div>
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[700px] text-left text-xs">
+                <table className="w-full min-w-[780px] text-left text-xs">
                   <thead className="border-b border-white/10 bg-white/[.02] uppercase tracking-wider text-slate-400">
                     <tr>
                       <th className="px-5 py-3.5 font-semibold">Session ID</th>
-                      <th className="px-5 py-3.5 font-semibold">User</th>
+                      <th className="px-5 py-3.5 font-semibold">Username / Email</th>
                       <th className="px-5 py-3.5 font-semibold">Trust Score</th>
                       <th className="px-5 py-3.5 font-semibold">Risk Score</th>
                       <th className="px-5 py-3.5 font-semibold">Status</th>
@@ -100,14 +162,16 @@ export default function AdminSessionsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[.06]">
-                    {sessions.length > 0 ? (
-                      sessions.map((s) => (
+                    {displayedSessions.length > 0 ? (
+                      displayedSessions.map((s) => (
                         <tr key={s.session_id} className="hover:bg-white/[.02]">
-                          <td className="px-5 py-3.5 font-mono text-[11px] text-slate-500">
+                          <td className="px-5 py-3.5 font-mono text-[11px] font-bold text-cyan-300">
                             #{s.session_id}
                           </td>
-                          <td className="px-5 py-3.5 font-mono text-cyan-300">
-                            {s.email}
+                          <td className="px-5 py-3.5">
+                            <div className="font-semibold text-slate-100">{s.user_name || 'Operator'}</div>
+                            <div className="font-mono text-[11px] text-cyan-300">{s.email}</div>
+                            <div className="font-mono text-[10px] text-slate-500">ID: {s.user_id}</div>
                           </td>
                           <td className="px-5 py-3.5 font-semibold text-emerald-400">
                             {formatFixed(s.trust_score, 1)}
@@ -157,8 +221,12 @@ export default function AdminSessionsPage() {
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={7} className="px-5 py-8 text-center text-slate-500">
-                          {loading ? 'Loading active sessions...' : 'No active sessions detected.'}
+                        <td colSpan={7} className="px-5 py-8 text-center text-slate-400">
+                          {loading
+                            ? 'Loading active sessions...'
+                            : searchQuery.trim()
+                            ? `No sessions matched "${searchQuery.trim()}". Try clearing or adjusting your search.`
+                            : 'No active sessions detected.'}
                         </td>
                       </tr>
                     )}

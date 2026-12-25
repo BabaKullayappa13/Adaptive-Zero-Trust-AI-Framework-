@@ -1,145 +1,635 @@
 {
-  "evaluation_timestamp": "2026-09-08T13:12:24.131038+00:00",
-  "dataset": "CICIDS2026 (Canadian Institute for Cybersecurity)",
-  "test_sample_size": 900,
+  "evaluation_timestamp": "2026-12-25T07:55:45.120056+00:00",
+  "dataset": "CICIDS2017 (Cleaned / Unified Multi-Class Dataset)",
+  "dataset_file": "data/raw/CICIDS2017/CICIDS2017.csv",
+  "dataset_sha256": "0e1a2240c7ed8f41ee6afaafb5239031cc26db7c27f6c7412ece1e8b44312800",
+  "dataset_type": "cleaned_unified_dataset",
+  "provenance_note": "Cleaned and unified 500,000-flow CICIDS2017-schema CSV preserving BENIGN and 12 CICIDS2017 attack categories alongside 4 extended 2026 threat categories (DDoS-HTTP3-RapidReset-2026, DDoS-Adaptive-AI-2026, Infiltration-AI-StealthC2-2026, WebAttack-AI-PromptInjection-2026). Extended 2026 labels are explicitly distinguished from original UNB CICIDS2017 categories.",
+  "total_dataset_samples": 500000,
+  "train_sample_size": 350000,
+  "validation_sample_size": 75000,
+  "test_sample_size": 75000,
+  "feature_count": 78,
+  "rfe_selected_features_count": 15,
+  "total_classes_count": 17,
+  "attack_categories_count": 16,
+  "original_cicids2017_categories": [
+    "Bot",
+    "DDoS",
+    "DoS GoldenEye",
+    "DoS Hulk",
+    "DoS Slowhttptest",
+    "DoS slowloris",
+    "Heartbleed",
+    "Infiltration",
+    "PortScan",
+    "Web Attack \ufffd Brute Force",
+    "Web Attack \ufffd Sql Injection",
+    "Web Attack \ufffd XSS"
+  ],
+  "extended_2026_categories": [
+    "DDoS-Adaptive-AI-2026",
+    "DDoS-HTTP3-RapidReset-2026",
+    "Infiltration-AI-StealthC2-2026",
+    "WebAttack-AI-PromptInjection-2026"
+  ],
+  "label_distribution": {
+    "BENIGN": 261278,
+    "DDoS-HTTP3-RapidReset-2026": 41145,
+    "DoS Hulk": 35417,
+    "Infiltration-AI-StealthC2-2026": 33516,
+    "DDoS-Adaptive-AI-2026": 33516,
+    "PortScan": 25296,
+    "DDoS": 20961,
+    "WebAttack-AI-PromptInjection-2026": 18259,
+    "DoS GoldenEye": 4443,
+    "DoS slowloris": 3813,
+    "DoS Slowhttptest": 3771,
+    "Bot": 3275,
+    "Web Attack \ufffd Brute Force": 3211,
+    "Web Attack \ufffd XSS": 3091,
+    "Infiltration": 3005,
+    "Web Attack \ufffd Sql Injection": 3002,
+    "Heartbleed": 3001
+  },
   "best_model": "Gradient Boosting",
   "model_benchmarks": {
     "Gradient Boosting": {
       "model_name": "Gradient Boosting (Test)",
-      "accuracy": 100.0,
-      "precision": 100.0,
-      "recall": 100.0,
-      "f1_score": 100.0,
-      "roc_auc": 1.0,
-      "false_positive_rate": 0.0,
+      "accuracy": 92.36,
+      "precision": 92.46,
+      "recall": 92.36,
+      "f1_score": 92.35,
+      "macro_f1_score": 88.9,
+      "roc_auc": 0.9965,
+      "binary_detection": {
+        "accuracy": 99.97,
+        "precision": 99.94,
+        "recall": 100.0,
+        "f1_score": 99.97,
+        "roc_auc": 1.0
+      },
+      "false_positive_rate": 0.05,
       "false_negative_rate": 0.0,
-      "latency_ms": 0.003,
+      "latency_ms": 0.1084,
       "confusion_matrix": {
-        "tp": 360,
-        "tn": 540,
-        "fp": 0,
+        "tp": 35808,
+        "tn": 39172,
+        "fp": 20,
         "fn": 0
+      },
+      "per_class_metrics": {
+        "BENIGN": {
+          "precision": 100.0,
+          "recall": 99.95,
+          "f1_score": 99.97,
+          "support": 39192
+        },
+        "Bot": {
+          "precision": 98.79,
+          "recall": 99.8,
+          "f1_score": 99.29,
+          "support": 491
+        },
+        "DDoS": {
+          "precision": 99.71,
+          "recall": 99.87,
+          "f1_score": 99.79,
+          "support": 3144
+        },
+        "DDoS-Adaptive-AI-2026": {
+          "precision": 63.54,
+          "recall": 51.48,
+          "f1_score": 56.88,
+          "support": 5027
+        },
+        "DDoS-HTTP3-RapidReset-2026": {
+          "precision": 85.83,
+          "recall": 85.79,
+          "f1_score": 85.81,
+          "support": 6172
+        },
+        "DoS GoldenEye": {
+          "precision": 98.81,
+          "recall": 99.4,
+          "f1_score": 99.1,
+          "support": 666
+        },
+        "DoS Hulk": {
+          "precision": 98.18,
+          "recall": 99.7,
+          "f1_score": 98.94,
+          "support": 5313
+        },
+        "DoS Slowhttptest": {
+          "precision": 99.65,
+          "recall": 99.82,
+          "f1_score": 99.74,
+          "support": 566
+        },
+        "DoS slowloris": {
+          "precision": 99.47,
+          "recall": 99.3,
+          "f1_score": 99.39,
+          "support": 572
+        },
+        "Heartbleed": {
+          "precision": 100.0,
+          "recall": 100.0,
+          "f1_score": 100.0,
+          "support": 450
+        },
+        "Infiltration": {
+          "precision": 99.78,
+          "recall": 100.0,
+          "f1_score": 99.89,
+          "support": 451
+        },
+        "Infiltration-AI-StealthC2-2026": {
+          "precision": 83.25,
+          "recall": 88.26,
+          "f1_score": 85.68,
+          "support": 5027
+        },
+        "PortScan": {
+          "precision": 99.95,
+          "recall": 99.87,
+          "f1_score": 99.91,
+          "support": 3794
+        },
+        "Web Attack \ufffd Brute Force": {
+          "precision": 74.57,
+          "recall": 72.41,
+          "f1_score": 73.47,
+          "support": 482
+        },
+        "Web Attack \ufffd Sql Injection": {
+          "precision": 99.12,
+          "recall": 99.56,
+          "f1_score": 99.33,
+          "support": 450
+        },
+        "Web Attack \ufffd XSS": {
+          "precision": 72.5,
+          "recall": 75.0,
+          "f1_score": 73.73,
+          "support": 464
+        },
+        "WebAttack-AI-PromptInjection-2026": {
+          "precision": 36.92,
+          "recall": 44.69,
+          "f1_score": 40.44,
+          "support": 2739
+        }
       }
     },
     "Random Forest": {
       "model_name": "Random Forest (Test)",
-      "accuracy": 100.0,
-      "precision": 100.0,
-      "recall": 100.0,
-      "f1_score": 100.0,
-      "roc_auc": 1.0,
-      "false_positive_rate": 0.0,
-      "false_negative_rate": 0.0,
-      "latency_ms": 0.059,
+      "accuracy": 92.53,
+      "precision": 91.93,
+      "recall": 92.53,
+      "f1_score": 92.13,
+      "macro_f1_score": 88.57,
+      "roc_auc": 0.996,
+      "binary_detection": {
+        "accuracy": 99.94,
+        "precision": 99.94,
+        "recall": 99.93,
+        "f1_score": 99.93,
+        "roc_auc": 1.0
+      },
+      "false_positive_rate": 0.06,
+      "false_negative_rate": 0.07,
+      "latency_ms": 0.0077,
       "confusion_matrix": {
-        "tp": 360,
-        "tn": 540,
-        "fp": 0,
-        "fn": 0
+        "tp": 35784,
+        "tn": 39169,
+        "fp": 23,
+        "fn": 24
+      },
+      "per_class_metrics": {
+        "BENIGN": {
+          "precision": 99.94,
+          "recall": 99.94,
+          "f1_score": 99.94,
+          "support": 39192
+        },
+        "Bot": {
+          "precision": 98.0,
+          "recall": 100.0,
+          "f1_score": 98.99,
+          "support": 491
+        },
+        "DDoS": {
+          "precision": 99.18,
+          "recall": 99.9,
+          "f1_score": 99.54,
+          "support": 3144
+        },
+        "DDoS-Adaptive-AI-2026": {
+          "precision": 63.83,
+          "recall": 59.6,
+          "f1_score": 61.64,
+          "support": 5027
+        },
+        "DDoS-HTTP3-RapidReset-2026": {
+          "precision": 79.12,
+          "recall": 90.99,
+          "f1_score": 84.64,
+          "support": 6172
+        },
+        "DoS GoldenEye": {
+          "precision": 99.1,
+          "recall": 99.1,
+          "f1_score": 99.1,
+          "support": 666
+        },
+        "DoS Hulk": {
+          "precision": 96.89,
+          "recall": 99.85,
+          "f1_score": 98.35,
+          "support": 5313
+        },
+        "DoS Slowhttptest": {
+          "precision": 99.47,
+          "recall": 99.82,
+          "f1_score": 99.65,
+          "support": 566
+        },
+        "DoS slowloris": {
+          "precision": 99.13,
+          "recall": 99.3,
+          "f1_score": 99.21,
+          "support": 572
+        },
+        "Heartbleed": {
+          "precision": 100.0,
+          "recall": 100.0,
+          "f1_score": 100.0,
+          "support": 450
+        },
+        "Infiltration": {
+          "precision": 99.78,
+          "recall": 100.0,
+          "f1_score": 99.89,
+          "support": 451
+        },
+        "Infiltration-AI-StealthC2-2026": {
+          "precision": 83.1,
+          "recall": 85.2,
+          "f1_score": 84.14,
+          "support": 5027
+        },
+        "PortScan": {
+          "precision": 99.87,
+          "recall": 99.92,
+          "f1_score": 99.89,
+          "support": 3794
+        },
+        "Web Attack \ufffd Brute Force": {
+          "precision": 75.11,
+          "recall": 71.99,
+          "f1_score": 73.52,
+          "support": 482
+        },
+        "Web Attack \ufffd Sql Injection": {
+          "precision": 99.12,
+          "recall": 100.0,
+          "f1_score": 99.56,
+          "support": 450
+        },
+        "Web Attack \ufffd XSS": {
+          "precision": 71.09,
+          "recall": 78.45,
+          "f1_score": 74.59,
+          "support": 464
+        },
+        "WebAttack-AI-PromptInjection-2026": {
+          "precision": 41.9,
+          "recall": 27.31,
+          "f1_score": 33.07,
+          "support": 2739
+        }
       }
     },
     "Support Vector Machine": {
       "model_name": "SVM (Test)",
-      "accuracy": 99.67,
-      "precision": 99.45,
-      "recall": 99.72,
-      "f1_score": 99.58,
-      "roc_auc": 0.9968,
-      "false_positive_rate": 0.37,
-      "false_negative_rate": 0.28,
-      "latency_ms": 0.0,
+      "accuracy": 49.92,
+      "precision": 65.61,
+      "recall": 49.92,
+      "f1_score": 53.53,
+      "macro_f1_score": 31.83,
+      "roc_auc": 0.8669,
+      "binary_detection": {
+        "accuracy": 78.17,
+        "precision": 69.91,
+        "recall": 95.31,
+        "f1_score": 80.66,
+        "roc_auc": 0.8679
+      },
+      "false_positive_rate": 37.49,
+      "false_negative_rate": 4.69,
+      "latency_ms": 0.0003,
       "confusion_matrix": {
-        "tp": 359,
-        "tn": 538,
-        "fp": 2,
-        "fn": 1
+        "tp": 34129,
+        "tn": 24500,
+        "fp": 14692,
+        "fn": 1679
+      },
+      "per_class_metrics": {
+        "BENIGN": {
+          "precision": 93.59,
+          "recall": 62.51,
+          "f1_score": 74.96,
+          "support": 39192
+        },
+        "Bot": {
+          "precision": 7.63,
+          "recall": 18.33,
+          "f1_score": 10.77,
+          "support": 491
+        },
+        "DDoS": {
+          "precision": 35.53,
+          "recall": 55.92,
+          "f1_score": 43.45,
+          "support": 3144
+        },
+        "DDoS-Adaptive-AI-2026": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1_score": 0.0,
+          "support": 5027
+        },
+        "DDoS-HTTP3-RapidReset-2026": {
+          "precision": 99.44,
+          "recall": 39.97,
+          "f1_score": 57.02,
+          "support": 6172
+        },
+        "DoS GoldenEye": {
+          "precision": 7.93,
+          "recall": 93.39,
+          "f1_score": 14.62,
+          "support": 666
+        },
+        "DoS Hulk": {
+          "precision": 59.52,
+          "recall": 58.87,
+          "f1_score": 59.2,
+          "support": 5313
+        },
+        "DoS Slowhttptest": {
+          "precision": 14.42,
+          "recall": 16.61,
+          "f1_score": 15.44,
+          "support": 566
+        },
+        "DoS slowloris": {
+          "precision": 16.32,
+          "recall": 55.24,
+          "f1_score": 25.2,
+          "support": 572
+        },
+        "Heartbleed": {
+          "precision": 100.0,
+          "recall": 100.0,
+          "f1_score": 100.0,
+          "support": 450
+        },
+        "Infiltration": {
+          "precision": 77.94,
+          "recall": 83.81,
+          "f1_score": 80.77,
+          "support": 451
+        },
+        "Infiltration-AI-StealthC2-2026": {
+          "precision": 1.14,
+          "recall": 0.02,
+          "f1_score": 0.04,
+          "support": 5027
+        },
+        "PortScan": {
+          "precision": 24.46,
+          "recall": 84.0,
+          "f1_score": 37.89,
+          "support": 3794
+        },
+        "Web Attack \ufffd Brute Force": {
+          "precision": 10.32,
+          "recall": 83.2,
+          "f1_score": 18.36,
+          "support": 482
+        },
+        "Web Attack \ufffd Sql Injection": {
+          "precision": 0.72,
+          "recall": 9.33,
+          "f1_score": 1.33,
+          "support": 450
+        },
+        "Web Attack \ufffd XSS": {
+          "precision": 2.18,
+          "recall": 1.94,
+          "f1_score": 2.05,
+          "support": 464
+        },
+        "WebAttack-AI-PromptInjection-2026": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1_score": 0.0,
+          "support": 2739
+        }
       }
     }
   },
   "best_model_metrics": {
     "model_name": "Gradient Boosting (Test)",
-    "accuracy": 100.0,
-    "precision": 100.0,
-    "recall": 100.0,
-    "f1_score": 100.0,
-    "roc_auc": 1.0,
-    "false_positive_rate": 0.0,
+    "accuracy": 92.36,
+    "precision": 92.46,
+    "recall": 92.36,
+    "f1_score": 92.35,
+    "macro_f1_score": 88.9,
+    "roc_auc": 0.9965,
+    "binary_detection": {
+      "accuracy": 99.97,
+      "precision": 99.94,
+      "recall": 100.0,
+      "f1_score": 99.97,
+      "roc_auc": 1.0
+    },
+    "false_positive_rate": 0.05,
     "false_negative_rate": 0.0,
-    "latency_ms": 0.003,
+    "latency_ms": 0.1084,
     "confusion_matrix": {
-      "tp": 360,
-      "tn": 540,
-      "fp": 0,
+      "tp": 35808,
+      "tn": 39172,
+      "fp": 20,
       "fn": 0
+    },
+    "per_class_metrics": {
+      "BENIGN": {
+        "precision": 100.0,
+        "recall": 99.95,
+        "f1_score": 99.97,
+        "support": 39192
+      },
+      "Bot": {
+        "precision": 98.79,
+        "recall": 99.8,
+        "f1_score": 99.29,
+        "support": 491
+      },
+      "DDoS": {
+        "precision": 99.71,
+        "recall": 99.87,
+        "f1_score": 99.79,
+        "support": 3144
+      },
+      "DDoS-Adaptive-AI-2026": {
+        "precision": 63.54,
+        "recall": 51.48,
+        "f1_score": 56.88,
+        "support": 5027
+      },
+      "DDoS-HTTP3-RapidReset-2026": {
+        "precision": 85.83,
+        "recall": 85.79,
+        "f1_score": 85.81,
+        "support": 6172
+      },
+      "DoS GoldenEye": {
+        "precision": 98.81,
+        "recall": 99.4,
+        "f1_score": 99.1,
+        "support": 666
+      },
+      "DoS Hulk": {
+        "precision": 98.18,
+        "recall": 99.7,
+        "f1_score": 98.94,
+        "support": 5313
+      },
+      "DoS Slowhttptest": {
+        "precision": 99.65,
+        "recall": 99.82,
+        "f1_score": 99.74,
+        "support": 566
+      },
+      "DoS slowloris": {
+        "precision": 99.47,
+        "recall": 99.3,
+        "f1_score": 99.39,
+        "support": 572
+      },
+      "Heartbleed": {
+        "precision": 100.0,
+        "recall": 100.0,
+        "f1_score": 100.0,
+        "support": 450
+      },
+      "Infiltration": {
+        "precision": 99.78,
+        "recall": 100.0,
+        "f1_score": 99.89,
+        "support": 451
+      },
+      "Infiltration-AI-StealthC2-2026": {
+        "precision": 83.25,
+        "recall": 88.26,
+        "f1_score": 85.68,
+        "support": 5027
+      },
+      "PortScan": {
+        "precision": 99.95,
+        "recall": 99.87,
+        "f1_score": 99.91,
+        "support": 3794
+      },
+      "Web Attack \ufffd Brute Force": {
+        "precision": 74.57,
+        "recall": 72.41,
+        "f1_score": 73.47,
+        "support": 482
+      },
+      "Web Attack \ufffd Sql Injection": {
+        "precision": 99.12,
+        "recall": 99.56,
+        "f1_score": 99.33,
+        "support": 450
+      },
+      "Web Attack \ufffd XSS": {
+        "precision": 72.5,
+        "recall": 75.0,
+        "f1_score": 73.73,
+        "support": 464
+      },
+      "WebAttack-AI-PromptInjection-2026": {
+        "precision": 36.92,
+        "recall": 44.69,
+        "f1_score": 40.44,
+        "support": 2739
+      }
     }
   },
   "feature_importances": {
-    "Total Fwd Packets": 0.0,
-    "Total Length of Fwd Packets": 0.0003,
-    "Fwd Packet Length Min": 0.0074,
-    "Fwd Packet Length Mean": 0.0002,
-    "Bwd Packet Length Max": 0.0,
-    "Bwd Packet Length Min": 0.0009,
-    "Bwd Packet Length Mean": 0.0019,
-    "Flow IAT Min": 0.7963,
-    "Fwd IAT Min": 0.164,
-    "Bwd IAT Min": 0.0276,
-    "Avg Fwd Segment Size": 0.0001,
-    "Avg Bwd Segment Size": 0.001,
-    "Subflow Fwd Packets": 0.0,
-    "Subflow Fwd Bytes": 0.0003,
-    "act_data_pkt_fwd": 0.0
+    "Destination Port": 0.1133,
+    "Flow Duration": 0.1201,
+    "Fwd Packet Length Max": 0.0031,
+    "Bwd Packet Length Max": 0.0232,
+    "Bwd Packet Length Mean": 0.0424,
+    "Flow IAT Mean": 0.0614,
+    "Flow IAT Std": 0.0746,
+    "Max Packet Length": 0.039,
+    "Avg Fwd Segment Size": 0.0662,
+    "Avg Bwd Segment Size": 0.0058,
+    "Subflow Fwd Bytes": 0.0805,
+    "Subflow Bwd Bytes": 0.1321,
+    "Init_Win_bytes_forward": 0.0153,
+    "Init_Win_bytes_backward": 0.0651,
+    "min_seg_size_forward": 0.1577
   },
   "base_paper_comparison": {
     "base_paper_title": "AI-Enabled Multi-Factor Authentication Systems for Private and Public Cloud Security",
     "metrics_comparison": [
       {
-        "metric": "Authentication Accuracy",
+        "metric": "Classification Accuracy (17-Class CICIDS2017)",
         "base_paper": 92.4,
         "ieee_baseline": 92.0,
-        "proposed_gradient_boosting": 100.0,
+        "proposed_gradient_boosting": 92.36,
         "unit": "%",
-        "improvement": 7.6
+        "improvement": -0.04
       },
       {
-        "metric": "Unauthorized Access Detection (Recall)",
+        "metric": "Attack Detection Recall (Weighted)",
         "base_paper": 84.1,
         "ieee_baseline": 85.0,
-        "proposed_gradient_boosting": 100.0,
+        "proposed_gradient_boosting": 92.36,
         "unit": "%",
-        "improvement": 15.9
+        "improvement": 8.26
       },
       {
-        "metric": "False Positive Rate (FPR)",
+        "metric": "False Positive Rate (Benign vs Attack)",
         "base_paper": 6.8,
         "ieee_baseline": 5.0,
-        "proposed_gradient_boosting": 0.0,
+        "proposed_gradient_boosting": 0.05,
         "unit": "%",
-        "reduction": 6.8
+        "reduction": 6.75
       },
       {
-        "metric": "F1-Score",
+        "metric": "Weighted F1-Score",
         "base_paper": 88.2,
         "ieee_baseline": 88.0,
-        "proposed_gradient_boosting": 100.0,
+        "proposed_gradient_boosting": 92.35,
         "unit": "%",
-        "improvement": 11.8
+        "improvement": 4.15
       },
       {
-        "metric": "ROC-AUC",
+        "metric": "ROC-AUC (OvR Weighted)",
         "base_paper": 0.915,
         "ieee_baseline": 0.91,
-        "proposed_gradient_boosting": 1.0,
+        "proposed_gradient_boosting": 0.9965,
         "unit": "score",
-        "improvement": 0.085
-      },
-      {
-        "metric": "Inference Latency",
-        "base_paper": 85.0,
-        "ieee_baseline": 150.0,
-        "proposed_gradient_boosting": 0.003,
-        "unit": "ms",
-        "speedup_percent": 100.0
+        "improvement": 0.082
       }
     ]
   }

@@ -48,11 +48,11 @@ export default function ResetPasswordPage() {
       <section className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900/70 p-6 sm:p-8 backdrop-blur-xl shadow-2xl space-y-6">
         <div className="text-center space-y-2">
           <h1 className="text-2xl font-bold text-slate-100">Reset Password</h1>
-          <p className="text-xs text-slate-400">Use the token from your reset email to set a strong new password.</p>
+          <p className="text-xs text-slate-400">Use the 6-digit Neon Auth OTP sent to your email to set a strong new password.</p>
         </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <input aria-label="Email Address" type="email" value={email} onChange={(event) => setEmail(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="Email Address" required disabled={isLoading} />
-          <input aria-label="Reset token" value={token} onChange={(event) => setToken(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="Reset token" required disabled={isLoading} />
+          <input aria-label="Verification OTP" value={token} onChange={(event) => setToken(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="6-digit OTP code" required disabled={isLoading} />
           <input aria-label="New password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="New password" required disabled={isLoading} />
           <input aria-label="Confirm new password" type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} className="w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400" placeholder="Confirm new password" required disabled={isLoading} />
           {error && <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">{error}</p>}

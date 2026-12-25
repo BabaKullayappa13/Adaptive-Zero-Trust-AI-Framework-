@@ -1,7 +1,7 @@
 'use client'
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import {
   ShieldAlert, KeyRound, CheckCircle2, Lock, ArrowRight, Activity,
   Clock, Shield, AlertTriangle, Eye, EyeOff, Unlock, UserCheck
@@ -46,7 +46,17 @@ export const useContinuousAuth = () => useContext(ContinuousAuthContext)
 
 export default function ContinuousAuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter()
+  const pathname = usePathname()
   const { user, accessToken, sessionId, logout } = useAuthStore()
+
+  const isAuthOrPublicRoute =
+    pathname === '/' ||
+    pathname?.startsWith('/auth') ||
+    pathname?.startsWith('/forgot-secure-pin') ||
+    pathname?.startsWith('/reset-secure-pin') ||
+    pathname?.startsWith('/setup-secure-pin') ||
+    pathname?.startsWith('/verify-email') ||
+    pathname?.startsWith('/login')
 
   const [trustScore, setTrustScore] = useState<number>(82.0)
   const [riskScore, setRiskScore] = useState<number>(18.0)
@@ -57,20 +67,34 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
 
   // Activity-Based Session Lifecycle
   const [sessionState, setSessionState] = useState<SessionLifecycleState>('ACTIVE')
+  const sessionStateRef = useRef<SessionLifecycleState>('ACTIVE')
   const [idleSeconds, setIdleSeconds] = useState<number>(0)
   const [inactivityThreshold, setInactivityThreshold] = useState<number>(600) // Default 10 min
   const [restrictedReason, setRestrictedReason] = useState<string | null>(null)
   const lastActivityTimeRef = useRef<number>(Date.now())
   const activityCountRef = useRef<number>(0)
 
+  useEffect(() => {
+    sessionStateRef.current = sessionState
+  }, [sessionState])
+
+  useEffect(() => {
+    if (!user || !accessToken || isAuthOrPublicRoute) {
+      if (sessionStateRef.current !== 'ACTIVE') {
+        setSessionState('ACTIVE')
+      }
+    }
+  }, [user, accessToken, isAuthOrPublicRoute])
+
   // Session Lock Unlock Modal State
-  const [unlockMethod, setUnlockMethod] = useState<'PASSWORD' | 'PIN'>('PASSWORD')
+  const [unlockMethod, setUnlockMethod] = useState<'PASSWORD' | 'PIN'>('PIN')
   const [unlockPin, setUnlockPin] = useState('')
   const [unlockPassword, setUnlockPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [unlockLoading, setUnlockLoading] = useState(false)
   const [unlockError, setUnlockError] = useState<string | null>(null)
   const [unlockSuccess, setUnlockSuccess] = useState(false)
+  const [signInRedirecting, setSignInRedirecting] = useState(false)
 
   // Load configured threshold from localStorage if present
   useEffect(() => {
@@ -164,7 +188,10 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
             setSessionState('LOCKED')
           }
         } catch (err: any) {
-          if (err?.response?.status === 401 || err?.message?.includes('401') || err?.message?.includes('revoked')) {
+          const st = err?.response?.status
+          if (st === 423) {
+            setSessionState('LOCKED')
+          } else if (st === 401 || err?.message?.includes('401') || err?.message?.includes('revoked')) {
             setSessionState('RE_AUTH_REQUIRED')
           }
         }
@@ -174,15 +201,30 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
     return () => clearInterval(checkInterval)
   }, [user, accessToken, sessionId, inactivityThreshold, sessionState])
 
-  // Listen for global session expiry to stop polling
+  // Listen for global session expiry and backend lock (HTTP 423) events
   useEffect(() => {
     if (typeof window === 'undefined') return
     const handleExpired = () => {
+      if (!user || !accessToken || isAuthOrPublicRoute) return
       setSessionState('RE_AUTH_REQUIRED')
     }
+    const handleLocked = () => {
+      if (!user || !accessToken || isAuthOrPublicRoute) return
+      if (sessionStateRef.current !== 'LOCKED') {
+        setUnlockPin('')
+        setUnlockPassword('')
+        setUnlockError(null)
+        setUnlockSuccess(false)
+        setSessionState('LOCKED')
+      }
+    }
     window.addEventListener('azt:session-expired', handleExpired)
-    return () => window.removeEventListener('azt:session-expired', handleExpired)
-  }, [])
+    window.addEventListener('azt:session-locked', handleLocked)
+    return () => {
+      window.removeEventListener('azt:session-expired', handleExpired)
+      window.removeEventListener('azt:session-locked', handleLocked)
+    }
+  }, [user, accessToken, isAuthOrPublicRoute])
 
   // 3. Continuous Collector Integration
   const handleScoreUpdate = useCallback((data: {
@@ -257,43 +299,66 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
     }
   }
 
+  const handleSignInFromLocked = async () => {
+    if (signInRedirecting) return
+    setSignInRedirecting(true)
+    setUnlockError(null)
+    try {
+      await logout()
+    } catch {
+      // Proceed to login screen even if session revocation failed
+    } finally {
+      setSessionState('ACTIVE')
+      if (typeof window !== 'undefined') {
+        window.location.assign('/auth/login?reauth=1')
+      } else {
+        router.replace('/auth/login?reauth=1')
+      }
+    }
+  }
+
   // Handle Unlocking the Session
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setUnlockLoading(true)
+    if (unlockLoading || unlockSuccess) return
     setUnlockError(null)
 
-    try {
-      const payload: { sessionId?: number; secretPin?: string; password?: string } = {
-        sessionId: sessionId ? Number(sessionId) : undefined,
-      }
-      if (unlockMethod === 'PIN') {
-        if (!unlockPin || unlockPin.length < 4) {
-          setUnlockError('Please enter your 4 to 8 digit Secret PIN.')
-          setUnlockLoading(false)
-          return
-        }
-        payload.secretPin = unlockPin
-      } else {
-        if (!unlockPassword) {
-          setUnlockError('Please enter your password.')
-          setUnlockLoading(false)
-          return
-        }
-        payload.password = unlockPassword
-      }
+    const payload: { sessionId?: number; secretPin?: string; password?: string } = {
+      sessionId: sessionId ? Number(sessionId) : undefined,
+    }
 
+    if (unlockMethod === 'PIN') {
+      const cleanPin = unlockPin.trim()
+      if (!/^\d{6}$/.test(cleanPin)) {
+        setUnlockError('Please enter your exact 6-digit Secret PIN.')
+        return
+      }
+      payload.secretPin = cleanPin
+    } else {
+      if (!unlockPassword) {
+        setUnlockError('Please enter your password.')
+        return
+      }
+      payload.password = unlockPassword
+    }
+
+    setUnlockLoading(true)
+    try {
       const res = await apiClient.unlockSession(payload)
       if (res.data?.unlocked || res.data?.session_status === 'ACTIVE') {
         setUnlockSuccess(true)
         lastActivityTimeRef.current = Date.now()
         setIdleSeconds(0)
         setTimeout(() => {
+          lastActivityTimeRef.current = Date.now()
+          setIdleSeconds(0)
           setSessionState('ACTIVE')
           setUnlockPin('')
           setUnlockPassword('')
           setUnlockSuccess(false)
-        }, 1000)
+        }, 700)
+      } else {
+        setUnlockError('Unable to restore session. Please verify your credentials or Sign In again.')
       }
     } catch (err: any) {
       setUnlockError(getApiErrorMessage(err, 'Verification failed. Incorrect credentials provided.'))
@@ -324,7 +389,7 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
       {/* ============================================================== */}
       {/* ACTIVITY-BASED SESSION LOCK OVERLAY DIALOG                      */}
       {/* ============================================================== */}
-      {sessionState === 'LOCKED' && (
+      {sessionState === 'LOCKED' && !isAuthOrPublicRoute && Boolean(user && accessToken) && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-xl animate-in fade-in duration-300">
           <div className="w-full max-w-md rounded-2xl border border-cyan-500/30 bg-slate-900/95 p-6 shadow-2xl shadow-cyan-950/80 text-slate-100">
             <div className="mb-5 flex items-center gap-3.5">
@@ -385,15 +450,15 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
                 {unlockMethod === 'PIN' ? (
                   <div>
                     <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
-                      Enter 4-8 Digit Secret PIN
+                      Enter 6 Digit Secret PIN
                     </label>
                     <div className="relative">
                       <input
                         type="password"
                         inputMode="numeric"
-                        maxLength={8}
+                        maxLength={6}
                         value={unlockPin}
-                        onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, ''))}
+                        onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                         placeholder="••••••"
                         className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-center text-xl font-mono tracking-[0.3em] text-cyan-300 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
                         autoFocus
@@ -431,20 +496,29 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
                 )}
 
                 {unlockError && (
-                  <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+                  <div role="alert" className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
                     <AlertTriangle className="size-4 shrink-0" />
                     <span>{unlockError}</span>
                   </div>
                 )}
 
-                <div className="pt-1">
+                <div className="pt-1 flex flex-col sm:flex-row gap-2">
                   <button
                     type="submit"
-                    disabled={unlockLoading}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-400 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors disabled:opacity-50"
+                    disabled={unlockLoading || signInRedirecting || (unlockMethod === 'PIN' && unlockPin.length !== 6)}
+                    className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 py-2.5 px-4 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors disabled:opacity-50"
                   >
-                    {unlockLoading ? 'Verifying Credentials...' : 'Unlock Session & Resume'}
+                    {unlockLoading ? 'Verifying Credentials...' : 'Resume Session'}
                     <Unlock className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignInFromLocked()}
+                    disabled={unlockLoading || signInRedirecting}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-slate-800/80 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition-colors disabled:opacity-50"
+                  >
+                    {signInRedirecting ? 'Redirecting...' : 'Sign In'}
+                    <ArrowRight className="size-3.5" />
                   </button>
                 </div>
               </form>
@@ -457,12 +531,44 @@ export default function ContinuousAuthProvider({ children }: { children: React.R
               </span>
               <button
                 type="button"
-                onClick={() => { void logout(); router.push('/auth/login') }}
-                className="text-rose-400 hover:underline"
+                onClick={() => void handleSignInFromLocked()}
+                disabled={signInRedirecting}
+                className="text-rose-400 hover:underline disabled:opacity-50"
               >
-                Sign out
+                {signInRedirecting ? 'Signing out...' : 'Sign out'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* EXPIRED / REVOKED SESSION RE-AUTHENTICATION OVERLAY            */}
+      {/* ============================================================== */}
+      {sessionState === 'RE_AUTH_REQUIRED' && !isAuthOrPublicRoute && Boolean(user && accessToken) && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-xl">
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/30 bg-slate-900/95 p-6 shadow-2xl text-slate-100 space-y-4">
+            <div className="flex items-center gap-3.5">
+              <div className="flex size-12 items-center justify-center rounded-2xl bg-amber-400/10 text-amber-400 border border-amber-500/30">
+                <ShieldAlert className="size-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-100">Session Expired</h3>
+                <p className="text-xs text-amber-300/80">Full Re-Authentication Required</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Your session token has expired or been revoked. Please sign in again to continue using the workspace.
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleSignInFromLocked()}
+              disabled={signInRedirecting}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-400 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-300 transition-colors disabled:opacity-50"
+            >
+              {signInRedirecting ? 'Redirecting to Sign In...' : 'Sign In Again'}
+              <ArrowRight className="size-4" />
+            </button>
           </div>
         </div>
       )}

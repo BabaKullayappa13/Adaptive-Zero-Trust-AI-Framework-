@@ -324,19 +324,121 @@ async def test_jwt_expiration_and_tamper_rejected():
 
 
 @pytest.mark.asyncio
-async def test_unconfigured_smtp_fails_honestly():
-    """When SMTP credentials are missing, forgot-password and forgot-secure-pin return HTTP 503 honestly."""
+async def test_unconfigured_smtp_and_neon_auth_fail_honestly():
+    """Verify forgot-secure-pin fails 503 on missing SMTP and forgot-password fails 503 when NEON_AUTH_URL is unset."""
     await db_manager.initialize()
     transport = httpx.ASGITransport(app=app)
-    with patch("main.email_service_configured", return_value=False):
+    with patch("main.email_service_configured", return_value=False), patch("main.NEON_AUTH_URL", ""):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r_fp = await client.post("/api/auth/forgot-password", json={"email": "nobody@example.com"})
             assert r_fp.status_code == 503
-            assert "SMTP" in r_fp.json()["detail"]
+            assert "neon auth" in r_fp.json()["detail"].lower()
 
             r_pin = await client.post("/api/auth/forgot-secure-pin", json={"email": "nobody@example.com"})
             assert r_pin.status_code == 503
             assert "SMTP" in r_pin.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_live_neon_auth_password_reset_otp_endpoints():
+    """[LIVE NEON AUTH] Verify /api/auth/forgot-password dispatches to Neon Auth Email OTP and /verify-reset-otp rejects invalid OTP."""
+    await db_manager.initialize()
+    transport = httpx.ASGITransport(app=app)
+    probe_email = f"live_otp_probe_{uuid.uuid4().hex[:8]}@example.com"
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r_req = await client.post("/api/auth/forgot-password", json={"email": probe_email})
+        assert r_req.status_code == 200, r_req.text
+        data = r_req.json()
+        assert data["provider"] == "neon_auth"
+        assert "otp" in data["message"].lower()
+
+        r_bad = await client.post("/api/auth/verify-reset-otp", json={"email": probe_email, "otp": "000000"})
+        assert r_bad.status_code == 400
+        assert "invalid" in r_bad.json()["detail"].lower()
+
+    async with db_manager.get_connection() as conn:
+        await conn.execute(
+            "DELETE FROM audit_logs WHERE action_type = 'PASSWORD_RESET_OTP_REQUESTED' AND CAST(details AS TEXT) LIKE %s",
+            (f"%{probe_email}%",),
+        )
+        await conn.commit()
+
+
+@pytest.mark.asyncio
+async def test_neon_auth_otp_password_reset_syncs_hash_and_revokes_sessions():
+    """[MOCKED NEON HTTP + REAL DB] Verify OTP request -> OTP check -> reset password -> session revocation -> login with new password."""
+    await db_manager.initialize()
+    uid = str(uuid.uuid4())
+    email = f"pytest_na_reset_{uuid.uuid4().hex[:8]}@example.com"
+    old_pwd = "OldNeonPass#2026"
+    new_pwd = "NewNeonPass#2026!"
+    from security import hash_password
+
+    try:
+        async with db_manager.get_connection() as conn:
+            await conn.execute(
+                """INSERT INTO users (id, email, password_hash, name, email_verified, role, is_active, created_at, updated_at)
+                   VALUES (%s, %s, %s, 'Neon OTP Tester', TRUE, 'operator', TRUE, NOW(), NOW())""",
+                (uid, email, hash_password(old_pwd)),
+            )
+            await conn.execute(
+                """INSERT INTO user_sessions (user_id, session_token, is_active, session_status, trust_score, risk_score, created_at)
+                   VALUES (%s, %s, TRUE, 'ACTIVE', 85.0, 15.0, NOW())""",
+                (uid, f"na_reset_sess_{uid[:8]}"),
+            )
+            await conn.commit()
+
+        mock_ok = SimpleNamespace(status_code=200, text="ok", json=lambda: {"success": True})
+        mock_bad_otp = SimpleNamespace(status_code=400, text="Invalid OTP", json=lambda: {"code": "INVALID_OTP", "message": "Invalid OTP"})
+        mock_exp_otp = SimpleNamespace(status_code=400, text="OTP expired", json=lambda: {"code": "EXPIRED_OTP", "message": "OTP expired"})
+
+        mock_client = MagicMock()
+        mock_client.post = AsyncMock(side_effect=[mock_ok, mock_bad_otp, mock_exp_otp, mock_ok, mock_ok])
+        mock_cm = MagicMock()
+        mock_cm.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_cm.__aexit__ = AsyncMock(return_value=False)
+
+        transport = httpx.ASGITransport(app=app)
+        with patch("main.create_resilient_async_client", return_value=mock_cm):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r1 = await client.post("/api/auth/forgot-password", json={"email": email})
+                assert r1.status_code == 200
+                assert "123456" not in r1.text
+
+                r_bad = await client.post("/api/auth/verify-reset-otp", json={"email": email, "otp": "111111"})
+                assert r_bad.status_code == 400
+
+                r_exp = await client.post("/api/auth/verify-reset-otp", json={"email": email, "otp": "222222"})
+                assert r_exp.status_code == 400
+                assert "expired" in r_exp.json()["detail"].lower()
+
+                r_ok = await client.post("/api/auth/verify-reset-otp", json={"email": email, "otp": "654321"})
+                assert r_ok.status_code == 200 and r_ok.json()["verified"] is True
+
+                r_reset = await client.post(
+                    "/api/auth/reset-password",
+                    json={"email": email, "otp": "654321", "new_password": new_pwd},
+                )
+                assert r_reset.status_code == 200
+
+        # Active sessions revoked, old password rejected, new password accepted
+        async with db_manager.get_connection() as conn:
+            s_row = await (await conn.execute("SELECT is_active, session_status FROM user_sessions WHERE user_id = %s", (uid,))).fetchone()
+            assert bool(s_row[0]) is False
+            assert s_row[1] == "REVOKED"
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            old_login = await client.post("/api/auth/login", json={"email": email, "password": old_pwd})
+            assert old_login.status_code == 401
+            new_login = await client.post("/api/auth/login", json={"email": email, "password": new_pwd})
+            assert new_login.status_code == 200
+    finally:
+        async with db_manager.get_connection() as conn:
+            await conn.execute("DELETE FROM audit_logs WHERE user_id = %s OR CAST(details AS TEXT) LIKE %s", (uid, f"%{email}%"))
+            await conn.execute("DELETE FROM mfa_challenges WHERE user_id = %s", (uid,))
+            await conn.execute("DELETE FROM user_sessions WHERE user_id = %s", (uid,))
+            await conn.execute("DELETE FROM users WHERE id = %s", (uid,))
+            await conn.commit()
 
 
 @pytest.mark.asyncio

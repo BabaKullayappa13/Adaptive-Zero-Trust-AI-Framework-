@@ -1,15 +1,16 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
-import Link from 'next/link'
-import { ArrowLeft, BrainCircuit, CheckCircle2, Cpu, RefreshCw, Sparkles, Terminal } from 'lucide-react'
+import { BrainCircuit, Cpu, Database, RefreshCw, ShieldCheck } from 'lucide-react'
 import AdminHeader from '@/components/admin/admin-header'
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
+import { formatTimestampIST } from '@/lib/date-utils'
 
 export default function AdminXAIPage() {
   const [xaiData, setXaiData] = useState<any>(null)
+  const [aiOverview, setAiOverview] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -17,8 +18,11 @@ export default function AdminXAIPage() {
     setLoading(true)
     setError(null)
     try {
-      const res = await apiClient.recalculateSecurity()
-      const data = res.data || {}
+      const [recalcRes, ovRes] = await Promise.all([
+        apiClient.recalculateSecurity(),
+        apiClient.getAIMonitoringOverview().catch(() => ({ data: null })),
+      ])
+      const data = recalcRes.data || {}
 
       const featureList = data.feature_contributions
         ? Object.entries(data.feature_contributions).map(([k, v]: [string, any]) => {
@@ -40,8 +44,11 @@ export default function AdminXAIPage() {
         ...data,
         feature_importance: featureList,
       })
+      if (ovRes?.data) {
+        setAiOverview(ovRes.data)
+      }
     } catch (err) {
-      setError(getApiErrorMessage(err, 'Failed to calculate live XAI feature attributions.'))
+      setError(getApiErrorMessage(err, 'Failed to load AI model, dataset, and XAI attribution telemetry.'))
     } finally {
       setLoading(false)
     }
@@ -51,6 +58,13 @@ export default function AdminXAIPage() {
     void fetchXAI()
   }, [fetchXAI])
 
+  const evalMetrics = aiOverview?.model_evaluation_metrics || {}
+  const binaryMetrics = evalMetrics?.binary_detection || {}
+  const labelDist: Record<string, number> = aiOverview?.label_distribution || {}
+  const extendedSet = new Set<string>(aiOverview?.extended_2026_categories || [])
+  const maxDistCount = Math.max(1, ...Object.values(labelDist).map((v) => Number(v) || 0))
+  const benchmarks = aiOverview?.model_benchmarks || {}
+
   return (
     <>
       <AdminSessionGuard />
@@ -59,9 +73,9 @@ export default function AdminXAIPage() {
         <main className="flex-1 px-4 py-6 sm:px-8 lg:px-12 overflow-y-auto">
           <div className="max-w-7xl mx-auto space-y-8">
             <AdminHeader
-              title="Model Decision & Feature Attribution"
-              eyebrow="Explainable AI (XAI) Architecture"
-              description="Technical SHAP-aligned mathematical attributions and decision tree paths for Isolation Forest anomaly scoring."
+              title="AI Model, Dataset Intelligence & XAI"
+              eyebrow="Explainable AI & CICIDS2017 Pipeline"
+              description="Verified dataset provenance, 17-class intrusion classifier metrics, and live SHAP-aligned behavioral feature attributions."
               icon={BrainCircuit}
             >
               <button
@@ -71,7 +85,7 @@ export default function AdminXAIPage() {
                 className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/60 px-3.5 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-300/40 hover:text-cyan-200 disabled:opacity-50"
               >
                 <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
-                {loading ? 'Recalculating...' : 'Recalculate Attributions'}
+                {loading ? 'Refreshing...' : 'Refresh Telemetry'}
               </button>
             </AdminHeader>
 
@@ -88,98 +102,291 @@ export default function AdminXAIPage() {
               </div>
             )}
 
-          {/* Model Specs */}
-          <section className="grid gap-4 sm:grid-cols-4 mb-8">
-            <div className="soc-panel p-5">
-              <p className="eyebrow">Anomaly Model</p>
-              <p className="mt-2 font-mono text-lg font-bold text-cyan-300">Isolation Forest</p>
-              <p className="mt-1 text-xs text-slate-500">n_estimators=120</p>
-            </div>
-            <div className="soc-panel p-5">
-              <p className="eyebrow">Explainability Kernel</p>
-              <p className="mt-2 font-mono text-lg font-bold text-violet-300">TreeSHAP Approx</p>
-              <p className="mt-1 text-xs text-slate-500">Dual-tier output</p>
-            </div>
-            <div className="soc-panel p-5">
-              <p className="eyebrow">Evaluated Risk</p>
-              <p className="mt-2 font-mono text-2xl font-bold text-emerald-300">
-                {xaiData?.risk_score != null ? `${xaiData.risk_score}/100` : 'N/A'}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {xaiData?.risk_level ? `${xaiData.risk_level} Risk state` : 'Awaiting evaluation'}
-              </p>
-            </div>
-            <div className="soc-panel p-5">
-              <p className="eyebrow">Calculated Trust</p>
-              <p className="mt-2 font-mono text-2xl font-bold text-cyan-300">
-                {xaiData?.trust_score != null ? `${xaiData.trust_score}/100` : 'N/A'}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {xaiData?.trust_score != null ? (xaiData.trust_score >= 70 ? 'High Confidence' : 'Elevated Scrutiny') : 'Awaiting evaluation'}
-              </p>
-            </div>
-          </section>
+            {/* CICIDS2017 Dataset Provenance & Model Status */}
+            {aiOverview && (
+              <section className="soc-panel border-cyan-400/25 p-6 space-y-6">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-cyan-300">
+                      <Database className="size-4" />
+                      <span>Primary Network Intrusion Dataset</span>
+                      <span className="rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-mono text-cyan-200">
+                        Cleaned / Unified Dataset
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-bold text-white">{aiOverview.dataset_name}</h2>
+                    <p className="text-xs text-slate-400 max-w-4xl leading-relaxed">{aiOverview.dataset_provenance}</p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      Source File: {aiOverview.dataset_source} · SHA-256: {aiOverview.dataset_sha256 ? `${String(aiOverview.dataset_sha256).slice(0, 16)}...` : 'Unavailable'}
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1.5 text-xs">
+                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold ${
+                      aiOverview.model_status === 'trained_and_loaded'
+                        ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
+                        : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
+                    }`}>
+                      <ShieldCheck className="size-3.5" />
+                      Model Status: {aiOverview.model_status === 'trained_and_loaded' ? 'Trained & Loaded' : 'Untrained'}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      Last Trained: {aiOverview.last_trained_at ? formatTimestampIST(aiOverview.last_trained_at) : 'Unavailable'}
+                    </span>
+                  </div>
+                </div>
 
-          {/* Detailed Feature Importance Table */}
-          <section className="soc-panel overflow-hidden">
-            <div className="border-b border-white/10 p-5">
-              <h3 className="text-base font-semibold text-white">Mathematical Feature Attribution Breakdown</h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[700px] text-left text-xs">
-                <thead className="border-b border-white/10 bg-white/[.02] uppercase tracking-wider text-slate-400">
-                  <tr>
-                    <th className="px-5 py-3.5 font-semibold">Feature Dimension</th>
-                    <th className="px-5 py-3.5 font-semibold">Importance Weight</th>
-                    <th className="px-5 py-3.5 font-semibold">SHAP Contribution</th>
-                    <th className="px-5 py-3.5 font-semibold">Relative Impact (%)</th>
-                    <th className="px-5 py-3.5 font-semibold">Direction</th>
-                    <th className="px-5 py-3.5 font-semibold">Impact Tier</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[.06]">
-                  {xaiData?.feature_importance?.length > 0 ? (
-                    xaiData.feature_importance.map((f: any) => (
-                      <tr key={f.feature} className="hover:bg-white/[.02]">
-                        <td className="px-5 py-3.5 font-semibold text-slate-200 capitalize">
-                          {f.feature.replace(/_/g, ' ')}
-                        </td>
-                        <td className="px-5 py-3.5 font-mono text-slate-400">
-                          {f.importance_weight}x
-                        </td>
-                        <td className="px-5 py-3.5 font-mono text-violet-300">
-                          {f.shap_value}
-                        </td>
-                        <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">
-                          {f.contribution_percent}%
-                        </td>
-                        <td className="px-5 py-3.5 text-slate-400">
-                          {f.direction}
-                        </td>
-                        <td className="px-5 py-3.5">
-                          <span className={`rounded-full px-2 py-0.5 font-semibold uppercase text-[10px] ${
-                            f.impact_level === 'high' ? 'bg-amber-400/10 text-amber-300' :
-                            f.impact_level === 'medium' ? 'bg-cyan-400/10 text-cyan-300' : 'bg-slate-800 text-slate-400'
-                          }`}>
-                            {f.impact_level}
-                          </span>
+                {/* Dataset Dimensions & Split Counts */}
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Total Records</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-cyan-300">
+                      {Number(aiOverview.total_dataset_samples || 0).toLocaleString()}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">0 missing · 0 duplicates</p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Features</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-slate-100">
+                      {aiOverview.feature_count ?? 78}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">{aiOverview.rfe_selected_features_count ?? 15} RFE selected</p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Attack Categories</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-amber-300">
+                      {aiOverview.attack_categories_count ?? 16}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {(aiOverview.original_cicids2017_categories || []).length} CICIDS2017 + {(aiOverview.extended_2026_categories || []).length} Ext-2026
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Train / Val Split</p>
+                    <p className="mt-1.5 font-mono text-lg font-bold text-emerald-300">
+                      {Number(aiOverview.training_sample_count || 0).toLocaleString()}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Val: {Number(aiOverview.validation_sample_count || 0).toLocaleString()} (15%)
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Held-Out Test Split</p>
+                    <p className="mt-1.5 font-mono text-lg font-bold text-violet-300">
+                      {Number(aiOverview.test_sample_count || 0).toLocaleString()}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">Stratified 15% benchmark</p>
+                  </div>
+                </div>
+
+                {/* Primary Model Evaluation Metrics */}
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-xl border border-emerald-400/20 bg-emerald-400/[.03] p-4">
+                    <p className="eyebrow">Best Model ({aiOverview.best_model || 'N/A'})</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-emerald-300">
+                      {evalMetrics.accuracy != null ? `${evalMetrics.accuracy}%` : 'Unavailable'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">17-Class Test Accuracy</p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Weighted F1 / OvR AUC</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-cyan-300">
+                      {evalMetrics.f1_score != null ? `${evalMetrics.f1_score}%` : 'N/A'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">ROC-AUC: {evalMetrics.roc_auc ?? 'N/A'}</p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Attack Detection Recall</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-emerald-300">
+                      {binaryMetrics.recall != null ? `${binaryMetrics.recall}%` : 'N/A'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">Benign FPR: {evalMetrics.false_positive_rate ?? 'N/A'}%</p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Inference Latency</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-violet-300">
+                      {evalMetrics.latency_ms != null ? `${evalMetrics.latency_ms} ms` : 'N/A'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-400">Per flow sample on test split</p>
+                  </div>
+                </div>
+
+                {/* Model Comparison Strip */}
+                {Object.keys(benchmarks).length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-white/10">
+                    <table className="w-full min-w-[680px] text-left text-xs">
+                      <thead className="border-b border-white/10 bg-white/[.02] uppercase tracking-wider text-slate-400">
+                        <tr>
+                          <th className="px-4 py-3 font-semibold">Classifier (17-Class Test)</th>
+                          <th className="px-4 py-3 font-semibold">Accuracy</th>
+                          <th className="px-4 py-3 font-semibold">Weighted F1</th>
+                          <th className="px-4 py-3 font-semibold">Macro F1</th>
+                          <th className="px-4 py-3 font-semibold">Attack Recall</th>
+                          <th className="px-4 py-3 font-semibold">FPR</th>
+                          <th className="px-4 py-3 font-semibold">Latency</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[.06]">
+                        {Object.entries(benchmarks).map(([name, m]: [string, any]) => (
+                          <tr key={name} className="hover:bg-white/[.02]">
+                            <td className="px-4 py-2.5 font-semibold text-slate-200">{name}</td>
+                            <td className="px-4 py-2.5 font-mono text-cyan-300">{m.accuracy}%</td>
+                            <td className="px-4 py-2.5 font-mono text-emerald-300">{m.f1_score}%</td>
+                            <td className="px-4 py-2.5 font-mono text-slate-300">{m.macro_f1_score}%</td>
+                            <td className="px-4 py-2.5 font-mono text-emerald-300">{m.binary_detection?.recall ?? 'N/A'}%</td>
+                            <td className="px-4 py-2.5 font-mono text-amber-300">{m.false_positive_rate}%</td>
+                            <td className="px-4 py-2.5 font-mono text-slate-400">{m.latency_ms} ms</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* 17-Class Label Distribution with Provenance Distinction */}
+                {Object.keys(labelDist).length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Cpu className="size-4 text-cyan-300" />
+                        17-Class Traffic &amp; Attack Distribution (CICIDS2017 + Extended-2026)
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        4 extended `-2026` labels are explicitly tagged as non-original extensions
+                      </span>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {Object.entries(labelDist).map(([label, count]) => {
+                        const isBenign = label.toUpperCase() === 'BENIGN'
+                        const isExt = extendedSet.has(label)
+                        const pct = Math.max(2, Math.round((Number(count) / maxDistCount) * 100))
+                        return (
+                          <div key={label} className="rounded-xl border border-white/10 bg-slate-900/50 p-3 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-slate-200 truncate" title={label}>{label}</span>
+                              <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-mono font-semibold ${
+                                isBenign
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : isExt
+                                  ? 'bg-violet-500/20 text-violet-300'
+                                  : 'bg-cyan-500/15 text-cyan-300'
+                              }`}>
+                                {isBenign ? 'BENIGN' : isExt ? 'EXTENDED 2026' : 'CICIDS2017'}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    isBenign ? 'bg-emerald-400' : isExt ? 'bg-violet-400' : 'bg-cyan-400'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <span className="font-mono text-[11px] text-slate-300">
+                                {Number(count).toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Live Behavioral XAI Model Specs */}
+            <section className="grid gap-4 sm:grid-cols-4 mb-8">
+              <div className="soc-panel p-5">
+                <p className="eyebrow">Behavioral Model</p>
+                <p className="mt-2 font-mono text-lg font-bold text-cyan-300">Isolation Forest</p>
+                <p className="mt-1 text-xs text-slate-500">n_estimators=120</p>
+              </div>
+              <div className="soc-panel p-5">
+                <p className="eyebrow">Explainability Kernel</p>
+                <p className="mt-2 font-mono text-lg font-bold text-violet-300">SHAP-Aligned</p>
+                <p className="mt-1 text-xs text-slate-500">Dual-tier output</p>
+              </div>
+              <div className="soc-panel p-5">
+                <p className="eyebrow">Evaluated Risk</p>
+                <p className="mt-2 font-mono text-2xl font-bold text-emerald-300">
+                  {xaiData?.risk_score != null ? `${xaiData.risk_score}/100` : 'N/A'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {xaiData?.risk_level ? `${xaiData.risk_level} Risk state` : 'Awaiting evaluation'}
+                </p>
+              </div>
+              <div className="soc-panel p-5">
+                <p className="eyebrow">Calculated Trust</p>
+                <p className="mt-2 font-mono text-2xl font-bold text-cyan-300">
+                  {xaiData?.trust_score != null ? `${xaiData.trust_score}/100` : 'N/A'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {xaiData?.trust_score != null ? (xaiData.trust_score >= 70 ? 'High Confidence' : 'Elevated Scrutiny') : 'Awaiting evaluation'}
+                </p>
+              </div>
+            </section>
+
+            {/* Detailed Feature Importance Table */}
+            <section className="soc-panel overflow-hidden">
+              <div className="border-b border-white/10 p-5">
+                <h3 className="text-base font-semibold text-white">Mathematical Feature Attribution Breakdown</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[700px] text-left text-xs">
+                  <thead className="border-b border-white/10 bg-white/[.02] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-5 py-3.5 font-semibold">Feature Dimension</th>
+                      <th className="px-5 py-3.5 font-semibold">Importance Weight</th>
+                      <th className="px-5 py-3.5 font-semibold">SHAP Contribution</th>
+                      <th className="px-5 py-3.5 font-semibold">Relative Impact (%)</th>
+                      <th className="px-5 py-3.5 font-semibold">Direction</th>
+                      <th className="px-5 py-3.5 font-semibold">Impact Tier</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[.06]">
+                    {xaiData?.feature_importance?.length > 0 ? (
+                      xaiData.feature_importance.map((f: any) => (
+                        <tr key={f.feature} className="hover:bg-white/[.02]">
+                          <td className="px-5 py-3.5 font-semibold text-slate-200 capitalize">
+                            {f.feature.replace(/_/g, ' ')}
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-slate-400">
+                            {f.importance_weight}x
+                          </td>
+                          <td className="px-5 py-3.5 font-mono text-violet-300">
+                            {f.shap_value}
+                          </td>
+                          <td className="px-5 py-3.5 font-mono font-bold text-cyan-300">
+                            {f.contribution_percent}%
+                          </td>
+                          <td className="px-5 py-3.5 text-slate-400">
+                            {f.direction}
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <span className={`rounded-full px-2 py-0.5 font-semibold uppercase text-[10px] ${
+                              f.impact_level === 'high' ? 'bg-amber-400/10 text-amber-300' :
+                              f.impact_level === 'medium' ? 'bg-cyan-400/10 text-cyan-300' : 'bg-slate-800 text-slate-400'
+                            }`}>
+                              {f.impact_level}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={6} className="px-5 py-10 text-center text-slate-400">
+                          {loading ? 'Calculating live feature attributions...' : 'No feature attributions returned for this evaluation yet.'}
                         </td>
                       </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={6} className="px-5 py-10 text-center text-slate-400">
-                        {loading ? 'Calculating live feature attributions...' : 'No feature attributions returned for this evaluation yet.'}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      </main>
-    </div>
-  </>
-)
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </>
+  )
 }

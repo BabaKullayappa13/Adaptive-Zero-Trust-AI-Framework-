@@ -1,7 +1,7 @@
 """
 Federated Learning Service for Privacy-Preserving Authentication Model Improvement
 Executes Federated Averaging (FedAvg) parameter aggregation across decentralized client edge node partitions
-(Private Cloud, Public Cloud, Edge Gateway) using CICIDS2026 flow data.
+(Private Cloud, Public Cloud, Edge Gateway) using CICIDS2017 network flow data.
 """
 
 from typing import Optional, List, Dict, Any
@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from sklearn.kernel_approximation import RBFSampler
 from sklearn.linear_model import SGDClassifier
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, log_loss
 import joblib
@@ -43,13 +44,23 @@ class FederatedLearningService:
             scaler = joblib.load(scaler_path)
             rfe = joblib.load(rfe_path)
 
-            X_train_raw = train_df.drop(columns=["Label"])
-            y_train = train_df["Label"].values
-            X_test_raw = test_df.drop(columns=["Label"])
-            y_test = test_df["Label"].values
+            X_train_raw = train_df.drop(columns=["Label"]).to_numpy(dtype=np.float64, copy=False)
+            y_train = (train_df["Label"].astype(str).str.strip().str.upper() != "BENIGN").astype(int).to_numpy()
+            X_test_raw = test_df.drop(columns=["Label"]).to_numpy(dtype=np.float64, copy=False)
+            y_test = (test_df["Label"].astype(str).str.strip().str.upper() != "BENIGN").astype(int).to_numpy()
+
+            imputer_path = self.models_dir / "imputer.joblib"
+            if imputer_path.exists():
+                imputer = joblib.load(imputer_path)
+                X_train_raw = imputer.transform(X_train_raw)
+                X_test_raw = imputer.transform(X_test_raw)
 
             X_train = rfe.transform(scaler.transform(X_train_raw))
             X_test = rfe.transform(scaler.transform(X_test_raw))
+
+            rbf_basis = RBFSampler(gamma=0.15, n_components=150, random_state=42)
+            X_train = rbf_basis.fit_transform(X_train)
+            X_test = rbf_basis.transform(X_test)
 
             n_samples = len(X_train)
             indices = np.random.RandomState(42).permutation(n_samples)
@@ -143,8 +154,8 @@ class FederatedLearningService:
                     local_model = SGDClassifier(
                         loss="log_loss",
                         penalty="l2",
-                        alpha=1e-4,
-                        max_iter=30 + (next_round * 10),
+                        alpha=1e-5,
+                        max_iter=40 + (next_round * 10),
                         random_state=42 + next_round
                     )
                     local_model.fit(client["X"], client["y"])

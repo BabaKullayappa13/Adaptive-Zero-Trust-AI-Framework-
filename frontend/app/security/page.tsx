@@ -1,6 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { useAuthStore } from '@/lib/auth-store'
 import { useEffect, useState } from 'react'
 import Navbar from '@/components/navbar'
@@ -159,13 +160,21 @@ export default function SecurityPage() {
                 <h3 className="text-base font-semibold text-foreground">Permanent Secure PIN</h3>
                 <p className="text-xs text-slate-400 mt-1">Configured Once - Stored Permanently</p>
               </div>
-              <button 
-                type="button" 
-                onClick={() => setShowModal(true)}
-                className="w-full rounded-xl bg-cyan-400/10 border border-cyan-400/30 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-400/20 transition"
-              >
-                Change Secure PIN
-              </button>
+              <div className="flex flex-col gap-2">
+                <button 
+                  type="button" 
+                  onClick={() => setShowModal(true)}
+                  className="w-full rounded-xl bg-cyan-400/10 border border-cyan-400/30 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-400/20 transition"
+                >
+                  Change Secure PIN
+                </button>
+                <Link
+                  href={`/forgot-secure-pin?email=${encodeURIComponent(user.email)}`}
+                  className="w-full text-center rounded-xl bg-white/5 border border-white/10 py-2 text-xs font-semibold text-slate-300 hover:border-cyan-400/30 hover:text-cyan-200 transition"
+                >
+                  Reset Secure PIN
+                </Link>
+              </div>
             </div>
 
             {/* Factor 6: Zero Trust AI Monitoring */}

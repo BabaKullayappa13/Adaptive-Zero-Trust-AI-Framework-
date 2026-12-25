@@ -11,7 +11,9 @@ import Navbar from '@/components/navbar'
 import { useAuthStore } from '@/lib/auth-store'
 import { useContinuousAuth } from '@/components/continuous-auth-provider'
 import { apiClient } from '@/lib/api'
-import { formatRounded } from '@/lib/number-utils'
+import { formatRounded, formatFixed, toFiniteNumber } from '@/lib/number-utils'
+import { formatTimestampIST } from '@/lib/date-utils'
+import { extractAuditKeyValues } from '@/lib/audit-formatter'
 
 export default function UserXAIPage() {
   const { user, logout, loadUser } = useAuthStore()
@@ -298,8 +300,8 @@ export default function UserXAIPage() {
                     return (
                       <React.Fragment key={rec.id}>
                         <tr className="hover:bg-white/[.02] transition-colors">
-                          <td className="px-5 py-3.5 font-mono text-slate-400 whitespace-nowrap">
-                            {new Date(rec.timestamp).toLocaleTimeString()}
+                          <td className="px-5 py-3.5 font-mono text-slate-300 whitespace-nowrap">
+                            {formatTimestampIST(rec.timestamp, { includeSeconds: false, includeTimezone: false })}
                           </td>
                           <td className="px-5 py-3.5 font-mono text-slate-300">
                             {rec.model_version}
@@ -327,40 +329,116 @@ export default function UserXAIPage() {
                             </span>
                           </td>
                           <td className="px-5 py-3.5 text-slate-300">
-                            {rec.dominant_risk_factor || 'baseline'}
+                            {String(rec.dominant_risk_factor || 'baseline').replace(/_/g, ' ')}
                           </td>
                           <td className="px-5 py-3.5">
                             <button
+                              type="button"
                               onClick={() => setExpandedId(isExpanded ? null : rec.id)}
-                              className="rounded px-2 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-400/10 transition"
+                              className="rounded px-2.5 py-1 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-400/10 transition"
                             >
                               {isExpanded ? 'Hide' : 'Inspect'}
                             </button>
                           </td>
                         </tr>
-                        {isExpanded && (
-                          <tr className="bg-slate-950/60">
-                            <td colSpan={7} className="px-5 py-4">
-                              <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 font-mono text-[11px] text-slate-300 space-y-2">
-                                <p className="text-xs font-bold uppercase tracking-wider text-cyan-200">
-                                  XAI Decision Explanation Breakdown
-                                </p>
-                                <pre className="overflow-x-auto whitespace-pre-wrap">
-                                  {JSON.stringify(
-                                    {
-                                      id: rec.id,
-                                      event_id: rec.event_id,
-                                      input_features: rec.input_features,
-                                      explanation: rec.explanation,
-                                    },
-                                    null,
-                                    2
+                        {isExpanded && (() => {
+                          const numericRisk = toFiniteNumber(rec.risk_score) ?? 0
+                          const trustScoreEst = Math.max(0, Math.min(100, 100 - numericRisk))
+                          const riskTier =
+                            numericRisk >= 75 ? 'Critical' : numericRisk >= 55 ? 'High' : numericRisk >= 30 ? 'Elevated' : 'Normal'
+                          const trustStatus =
+                            trustScoreEst >= 70 ? 'Healthy' : trustScoreEst >= 45 ? 'Moderate Scrutiny' : 'Restricted'
+                          const decisionUpper = String(rec.decision || 'ALLOW').toUpperCase()
+                          const decisionLabel =
+                            decisionUpper === 'ALLOW'
+                              ? 'Access Allowed'
+                              : decisionUpper === 'CHALLENGE'
+                              ? 'Step-Up Verification Required'
+                              : decisionUpper === 'LOCK'
+                              ? 'Session Locked'
+                              : 'Access Denied'
+                          const expObj = rec.explanation && typeof rec.explanation === 'object' ? rec.explanation : {}
+                          const rawSummary =
+                            typeof expObj.summary === 'string' && expObj.summary.trim()
+                              ? expObj.summary.trim()
+                              : ''
+                          const reasonItems: string[] = Array.isArray(expObj.reasons)
+                            ? expObj.reasons
+                                .map((item: any) => (typeof item === 'string' ? item : item?.factor || item?.reason || ''))
+                                .filter((txt: string) => Boolean(txt && !txt.trim().startsWith('{')))
+                            : []
+                          const plainReason =
+                            rawSummary && !rawSummary.startsWith('{')
+                              ? rawSummary
+                              : decisionUpper === 'ALLOW'
+                              ? "The user's activity satisfies the required Zero-Trust security conditions."
+                              : decisionUpper === 'CHALLENGE'
+                              ? 'Additional multi-factor or Secure PIN verification was requested due to elevated risk signals.'
+                              : 'Access was restricted because detected risk exceeded configured Zero-Trust policy thresholds.'
+                          const signalPairs = extractAuditKeyValues(rec.input_features)
+
+                          return (
+                            <tr className="bg-slate-950/60">
+                              <td colSpan={7} className="px-5 py-4">
+                                <div className="rounded-xl border border-white/10 bg-slate-900/80 p-4 text-xs text-slate-200 space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                                    <p className="text-xs font-bold uppercase tracking-wider text-cyan-200">
+                                      Plain-English AI Security Decision Explanation
+                                    </p>
+                                    <span className="font-mono text-[11px] text-slate-400">
+                                      Recorded: {formatTimestampIST(rec.timestamp)}
+                                    </span>
+                                  </div>
+
+                                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                    <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Risk Level</p>
+                                      <p className="mt-0.5 text-xs font-semibold text-white">{riskTier}</p>
+                                    </div>
+                                    <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Risk Score</p>
+                                      <p className="mt-0.5 font-mono text-xs font-semibold text-amber-300">{formatFixed(numericRisk, 1)}/100</p>
+                                    </div>
+                                    <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Trust Status</p>
+                                      <p className="mt-0.5 text-xs font-semibold text-emerald-300">{trustStatus}</p>
+                                    </div>
+                                    <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Security Decision</p>
+                                      <p className="mt-0.5 text-xs font-semibold text-cyan-300">{decisionLabel}</p>
+                                    </div>
+                                  </div>
+
+                                  <div className="rounded-lg border border-white/10 bg-slate-950/60 p-3 space-y-1.5">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Reason</p>
+                                    <p className="text-xs leading-relaxed text-slate-200">{plainReason}</p>
+                                    {reasonItems.length > 0 && (
+                                      <ul className="list-disc pl-4 text-[11px] text-slate-300 space-y-0.5 pt-1">
+                                        {reasonItems.map((rText, idx) => (
+                                          <li key={idx}>{rText}</li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                  </div>
+
+                                  {signalPairs.length > 0 && (
+                                    <div className="space-y-1.5">
+                                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Evaluated Behavioral &amp; Session Signals</p>
+                                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                        {signalPairs.map((pair) => (
+                                          <div key={pair.label} className="rounded-lg border border-white/10 bg-slate-950/40 px-3 py-1.5 flex items-center justify-between gap-2">
+                                            <span className="text-[11px] text-slate-400">{pair.label}</span>
+                                            <span className="font-mono text-[11px] text-slate-200">{pair.value}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
                                   )}
-                                </pre>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })()}
                       </React.Fragment>
                     )
                   })

@@ -1,66 +1,43 @@
-# CICIDS2026 Dataset Documentation
+# CICIDS2017 Unified Multi-Class Dataset Documentation
 
 ## 1. Dataset Overview
-This dataset contains representative network flow traffic captured according to the **Canadian Institute for Cybersecurity (CIC) - University of New Brunswick (UNB) CICIDS2026** benchmark standard.
+This project uses the uploaded cleaned/unified **`CICIDS2017.csv`** dataset stored at `data/raw/CICIDS2017/CICIDS2017.csv`.
 
-- **Primary Source:** UNB CICIDS2026 Dataset Framework
-- **Feature Extractor:** CICFlowMeter (v2 / v3)
-- **Total Flow Features:** 78 bidirectional statistical network features + 1 `Label` column.
-- **Total Records:** 6,000 network flows.
-- **Binary Encoding:**
-  - `BENIGN` = 0 (Normal legitimate user and enterprise cloud traffic)
-  - `ATTACK` = 1 (Malicious / unauthorized threat access traffic)
+- **Dataset Classification:** Cleaned / Unified Multi-Class Network Flow Dataset (not claimed as raw unmodified UNB PCAP captures because 4 extended `-2026` labels are included alongside original CICIDS2017 categories).
+- **Primary File:** `data/raw/CICIDS2017/CICIDS2017.csv` (270,472,961 bytes)
+- **SHA-256:** `0e1a2240c7ed8f41ee6afaafb5239031cc26db7c27f6c7412ece1e8b44312800`
+- **Total Records:** 500,000 network flows (0 null labels, 0 missing values, 0 infinite values, 0 exact duplicates)
+- **Total Features:** 78 bidirectional CICFlowMeter numerical features + 1 `Label` column (`79` columns total)
+- **Classes:** 17 exact categories (`BENIGN` + 12 original CICIDS2017 attack categories + 4 extended 2026 threat categories)
 
----
+## 2. Provenance & Class Distribution
+### Original CICIDS2017 Categories (13 classes)
+| Category | Samples |
+| :--- | ---: |
+| `BENIGN` | 261,278 |
+| `DoS Hulk` | 35,417 |
+| `PortScan` | 25,296 |
+| `DDoS` | 20,961 |
+| `DoS GoldenEye` | 4,443 |
+| `DoS slowloris` | 3,813 |
+| `DoS Slowhttptest` | 3,771 |
+| `Bot` | 3,275 |
+| `Web Attack  Brute Force` | 3,211 |
+| `Web Attack  XSS` | 3,091 |
+| `Infiltration` | 3,005 |
+| `Web Attack  Sql Injection` | 3,002 |
+| `Heartbleed` | 3,001 |
 
-## 2. Class Distribution
-| Category | Flow Label | Samples | Percentage |
-| :--- | :--- | :--- | :--- |
-| **Benign Traffic** | `BENIGN` | 3,600 | 60.0% |
-| **Port Scanning** | `PortScan` | 600 | 10.0% |
-| **Distributed Denial of Service** | `DDoS` | 600 | 10.0% |
-| **Application Layer DoS** | `DoS Hulk` | 400 | 6.7% |
-| **Botnet C2 Traffic** | `Bot` | 300 | 5.0% |
-| **Lateral Infiltration** | `Infiltration` | 250 | 4.2% |
-| **Web Brute Force** | `Web Attack - Brute Force` | 250 | 4.2% |
-| **Total** | | **6,000** | **100.0%** |
+### Additional / Extended 2026 Threat Categories (4 classes — distinct from original UNB CICIDS2017)
+| Category | Samples |
+| :--- | ---: |
+| `DDoS-HTTP3-RapidReset-2026` | 41,145 |
+| `DDoS-Adaptive-AI-2026` | 33,516 |
+| `Infiltration-AI-StealthC2-2026` | 33,516 |
+| `WebAttack-AI-PromptInjection-2026` | 18,259 |
 
----
-
-## 3. Directory Layout
-```
-data/
-├── README.md                          # Dataset specifications & feature catalogue
-├── generate_dataset.py                # Dataset generator reproducing CICIDS2026 statistical distributions
-├── raw/
-│   └── CICIDS2026/
-│       └── cicids2026_sample.csv      # Raw CSV flow records (78 features + Label)
-├── processed/
-│   ├── features_metadata.json         # Feature definitions, scaling parameters, RFE selected features
-│   └── full_processed.csv             # Cleaned, standardized flow data with binary labels
-├── train/
-│   └── train.csv                      # Stratified training split (70%, 4,200 flows)
-├── validation/
-│   └── val.csv                        # Stratified validation split (15%, 900 flows)
-└── test/
-    └── test.csv                       # Stratified held-out test split (15%, 900 flows)
-```
-
----
-
-## 4. Key Flow Features
-1. **Time & Duration:** `Flow Duration`, `Flow IAT Mean`, `Flow IAT Std`, `Flow IAT Max`, `Flow IAT Min`, `Fwd IAT...`, `Bwd IAT...`
-2. **Packet Counts & Lengths:** `Total Fwd Packets`, `Total Backward Packets`, `Total Length of Fwd/Bwd Packets`, `Fwd/Bwd Packet Length Mean/Std/Max/Min`
-3. **Rates & Throughput:** `Flow Bytes/s`, `Flow Packets/s`, `Fwd Packets/s`, `Bwd Packets/s`
-4. **TCP Flags & Control:** `FIN`, `SYN`, `RST`, `PSH`, `ACK`, `URG`, `CWE`, `ECE` Flag Counts
-5. **Flow Dynamics:** `Init_Win_bytes_forward`, `Init_Win_bytes_backward`, `Down/Up Ratio`, `Active/Idle Mean/Std/Max/Min`
-
----
-
-## 5. Machine Learning Pipeline
-1. **Cleaning:** Replaces $\pm\infty$ and imputes/drops missing values; trims column whitespace.
-2. **Standardization:** `StandardScaler` fitted exclusively on training set to prevent data leakage.
-3. **Dimensionality Reduction:**
-   - **PCA (Principal Component Analysis):** Reduces 78 features to 10 orthogonal principal components.
-   - **RFE (Recursive Feature Elimination):** Selects top 15 most discriminative network flow features using a Random Forest estimator.
-4. **Model Training:** Random Forest, Support Vector Machine (SGD Modified Huber), and Gradient Boosting.
+## 3. Preprocessing & Splits (Zero Data Leakage)
+- `data/train/train.csv`: 350,000 flows (70% stratified across all 17 classes)
+- `data/validation/val.csv`: 75,000 flows (15% stratified)
+- `data/test/test.csv`: 75,000 flows (15% stratified held-out evaluation split)
+- `SimpleImputer`, `LabelEncoder`, `StandardScaler`, `PCA` (10 components), and `RFE` (top 15 features) are fitted strictly on `train.csv` only.

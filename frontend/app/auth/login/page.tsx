@@ -450,9 +450,9 @@ export default function LoginPage() {
                       inputMode="numeric"
                       autoComplete="one-time-code"
                       data-lpignore="true"
-                      maxLength={8}
+                      maxLength={6}
                       value={secretPin}
-                      onChange={(e) => setSecretPin(e.target.value.replace(/\D/g, ''))}
+                      onChange={(e) => setSecretPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="••••••"
                       required
                       className="mt-1 w-full rounded-xl border border-white/10 bg-slate-800/80 px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-cyan-300 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
@@ -470,7 +470,7 @@ export default function LoginPage() {
 
                   <button
                     type="submit"
-                    disabled={!secretPin || secretPin.length < 4}
+                    disabled={!secretPin || secretPin.length !== 6}
                     className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 hover:bg-cyan-300 disabled:opacity-50"
                   >
                     Verify PIN & Complete MFA

@@ -1,37 +1,50 @@
 'use client'
 
-import { useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { Suspense, useEffect, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowRight, CheckCircle2, KeyRound, Mail, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
-export default function ForgotSecurePinPage() {
+function ForgotSecurePinContent() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const initialEmail = searchParams.get('email') || ''
   const { forgotSecurePin, isLoading } = useAuthStore()
 
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(initialEmail)
   const [localError, setLocalError] = useState('')
   const [localSuccess, setLocalSuccess] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (initialEmail) setEmail(initialEmail)
+  }, [initialEmail])
+
+  const busy = submitting || isLoading
 
   const handleRequest = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (busy) return
     setLocalError('')
     setLocalSuccess('')
 
-    if (!email) {
+    if (!email.trim()) {
       setLocalError('Please enter your account email address.')
       return
     }
 
+    setSubmitting(true)
     try {
-      const res = await forgotSecurePin(email.trim())
-      setLocalSuccess('Security recovery code dispatched to your email.')
+      await forgotSecurePin(email.trim())
+      setLocalSuccess('Recovery OTP sent successfully. Please check your registered email.')
       setTimeout(() => {
         router.push(`/reset-secure-pin?email=${encodeURIComponent(email.trim())}`)
-      }, 1400)
+      }, 1500)
     } catch (err: any) {
-      setLocalError(err.message || 'Failed to request recovery code.')
+      setLocalError(err.message || 'Failed to request Secure PIN recovery code.')
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -58,7 +71,7 @@ export default function ForgotSecurePinPage() {
 
           <div className="mt-8 flex items-center gap-3 rounded-2xl border border-cyan-400/20 bg-cyan-950/20 p-4 text-xs text-cyan-200">
             <Mail className="size-5 shrink-0 text-cyan-400" />
-            <span>Enter your registered email address to receive an authorization code for resetting your Secure PIN.</span>
+            <span>Enter your registered email address to receive a dedicated Secure PIN Reset verification code.</span>
           </div>
         </div>
 
@@ -82,19 +95,19 @@ export default function ForgotSecurePinPage() {
               </div>
               <h2 className="text-xl font-bold text-slate-100">Reset Secure PIN</h2>
               <p className="mt-1 text-xs text-slate-400">
-                Request a recovery authorization code to set a new PIN
+                Request a 6-digit Secure PIN Reset verification code to set a new 6-digit PIN
               </p>
             </div>
 
             {localError && (
-              <div className="mb-4 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+              <div role="alert" className="mb-4 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
                 <ShieldAlert className="size-4 shrink-0 text-rose-400" />
                 <span>{localError}</span>
               </div>
             )}
 
             {localSuccess && (
-              <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+              <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
                 <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
                 <span>{localSuccess}</span>
               </div>
@@ -117,17 +130,18 @@ export default function ForgotSecurePinPage() {
 
               <button
                 type="submit"
-                disabled={isLoading || !email}
+                disabled={busy || !email.trim()}
+                aria-busy={busy}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isLoading ? (
+                {busy ? (
                   <>
                     <RefreshCw className="size-4 animate-spin" />
-                    Sending Recovery Code...
+                    Sending OTP...
                   </>
                 ) : (
                   <>
-                    Send Recovery Code
+                    Send Recovery OTP
                     <ArrowRight className="size-4" />
                   </>
                 )}
@@ -144,5 +158,13 @@ export default function ForgotSecurePinPage() {
         </div>
       </section>
     </main>
+  )
+}
+
+export default function ForgotSecurePinPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-slate-400">Loading PIN recovery form...</div>}>
+      <ForgotSecurePinContent />
+    </Suspense>
   )
 }

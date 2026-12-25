@@ -35,15 +35,17 @@ from neon_network import (
     classify_neon_error,
     diagnose_neon_http_endpoint,
 )
-from email_service import EmailDeliveryError, email_service_configured, send_email
+from email_service import EmailDeliveryError, email_service_configured, send_email, send_pin_reset_email
 from password_reset import PasswordResetService
+from pdf_report import build_activity_statement_pdf, format_audit_reason_en, format_timestamp_ist
 
 from database import db_manager, get_db, DatabaseConnection
 from security import (
+    SECRET_KEY,
     hash_password, verify_password, validate_password_strength,
     hash_secret_pin, verify_secret_pin, validate_secure_pin_strength,
     create_access_token, create_refresh_token, create_challenge_token,
-    decode_token, verify_token, get_current_user, ensure_owner,
+    decode_token, verify_token, get_current_user, get_current_user_allow_locked, ensure_owner,
     generate_totp_secret, get_totp_uri, verify_totp, get_current_admin_user,
     revoke_token_jti, is_token_jti_revoked, bearer_scheme
 )
@@ -183,8 +185,8 @@ class ResendEmailVerificationRequest(BaseModel):
 
 class SetupSecurePinRequest(BaseModel):
     email: EmailStr
-    secret_pin: str = Field(..., min_length=4, max_length=8)
-    confirm_pin: str = Field(..., min_length=4, max_length=8)
+    secret_pin: str = Field(..., min_length=1, max_length=16)
+    confirm_pin: str = Field(..., min_length=1, max_length=16)
     challenge_token: Optional[str] = None
 
 class RequestPinSetupTokenRequest(BaseModel):
@@ -197,23 +199,27 @@ class LoginStep1Request(BaseModel):
 
 class VerifySecurePinRequest(BaseModel):
     email: EmailStr
-    secret_pin: str = Field(..., min_length=4, max_length=8)
+    secret_pin: str = Field(..., min_length=1, max_length=16)
     challenge_token: Optional[str] = None
     challenge_id: Optional[str] = None
 
 class ForgotSecurePinRequest(BaseModel):
     email: EmailStr
 
+class VerifySecurePinOtpRequest(BaseModel):
+    email: EmailStr
+    recovery_code: str = Field(..., min_length=4, max_length=10)
+
 class ResetSecurePinRequest(BaseModel):
     email: EmailStr
     recovery_code: str = Field(..., min_length=4, max_length=10)
-    new_secret_pin: str = Field(..., min_length=4, max_length=8)
-    confirm_new_secret_pin: str = Field(..., min_length=4, max_length=8)
+    new_secret_pin: str = Field(..., min_length=1, max_length=16)
+    confirm_new_secret_pin: str = Field(..., min_length=1, max_length=16)
 
 class ChangeSecurePinRequest(BaseModel):
     current_password: str
-    new_secret_pin: str = Field(..., min_length=4, max_length=8)
-    confirm_new_secret_pin: str = Field(..., min_length=4, max_length=8)
+    new_secret_pin: str = Field(..., min_length=1, max_length=16)
+    confirm_new_secret_pin: str = Field(..., min_length=1, max_length=16)
 
 class LoginMfaCompleteRequest(BaseModel):
     email: EmailStr
@@ -238,14 +244,14 @@ class PinVerifyRequest(BaseModel):
     challenge_id: Optional[str] = None
     email: Optional[EmailStr] = None
     session_id: Optional[int] = None
-    secret_pin: str = Field(..., min_length=4, max_length=8)
+    secret_pin: str = Field(..., min_length=1, max_length=16)
     device_info: Optional[Dict[str, Any]] = None
     location_info: Optional[Dict[str, Any]] = None
     telemetry: Optional[Dict[str, Any]] = None
 
 class PinSetupRequest(BaseModel):
     current_password: str
-    new_secret_pin: str = Field(..., min_length=4, max_length=8)
+    new_secret_pin: str = Field(..., min_length=1, max_length=16)
 
 class StepUpVerifyRequest(BaseModel):
     session_id: int
@@ -258,9 +264,14 @@ class RefreshTokenRequest(BaseModel):
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
 
+class VerifyResetOtpRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=4, max_length=12)
+
 class ResetPasswordRequest(BaseModel):
     email: EmailStr
-    token: str = Field(..., min_length=8)
+    otp: Optional[str] = Field(default=None, min_length=4, max_length=12)
+    token: Optional[str] = Field(default=None, min_length=4, max_length=128)
     new_password: str = Field(..., min_length=8)
 
 class ContinuousTelemetryRequest(BaseModel):
@@ -270,10 +281,22 @@ class ContinuousTelemetryRequest(BaseModel):
     location_info: Optional[Dict[str, Any]] = None
 
 class PolicyCreateRequest(BaseModel):
-    name: str
+    name: str = Field(..., min_length=2, max_length=255)
     description: Optional[str] = ""
     policy_type: str = "adaptive_mfa"
-    priority: int = 10
+    priority: int = Field(10, ge=1, le=100)
+    enabled: bool = True
+    min_trust_score: Optional[float] = Field(60.0, ge=0.0, le=100.0)
+    max_risk_score: Optional[float] = Field(40.0, ge=0.0, le=100.0)
+
+class PolicyUpdateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    description: Optional[str] = ""
+    policy_type: str = "adaptive_mfa"
+    priority: int = Field(10, ge=1, le=100)
+    enabled: bool = True
+    min_trust_score: Optional[float] = Field(None, ge=0.0, le=100.0)
+    max_risk_score: Optional[float] = Field(None, ge=0.0, le=100.0)
 
 class PolicyRuleRequest(BaseModel):
     rule_name: str
@@ -1248,6 +1271,8 @@ async def verify_secure_pin_endpoint(req: VerifySecurePinRequest, request: Reque
     """
     email_clean = req.email.strip().lower()
     pin_clean = req.secret_pin.strip()
+    if not pin_clean.isdigit() or len(pin_clean) != 6:
+        raise HTTPException(status_code=400, detail="Secret PIN must be exactly 6 numeric digits.")
     ip_address = request.client.host if request.client else "127.0.0.1"
     await enforce_rate_limit(f"verify_pin:ip:{ip_address}", "pin")
     await enforce_rate_limit(f"verify_pin:email:{email_clean}", "pin")
@@ -1865,79 +1890,218 @@ async def verify_pin_challenge(req: PinVerifyRequest, request: Request, conn: Da
     }
 
 
+PIN_RESET_PURPOSE = "SECURE_PIN_RESET"
+PIN_RESET_MAX_ATTEMPTS = 5
+
+
+def _hash_pin_reset_otp(email_clean: str, otp_clean: str, token_hash: str) -> str:
+    """Bind a Secure PIN Reset OTP cryptographically to its email, per-request token_hash, and SECURE_PIN_RESET purpose."""
+    msg = f"{PIN_RESET_PURPOSE}:{email_clean}:{token_hash}:{otp_clean}".encode("utf-8")
+    return hmac.new(SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+async def _validate_pin_reset_otp_record(
+    conn: DatabaseConnection,
+    email_clean: str,
+    code_clean: str,
+):
+    """Validate an unconsumed, non-expired SECURE_PIN_RESET OTP and enforce attempt limits."""
+    res = await conn.execute(
+        """SELECT id, user_id, expires_at, token_hash, otp_hash, recovery_code, attempts, purpose
+           FROM pin_reset_tokens
+           WHERE email = %s AND used_at IS NULL AND COALESCE(purpose, 'SECURE_PIN_RESET') = %s
+           ORDER BY created_at DESC LIMIT 1""",
+        (email_clean, PIN_RESET_PURPOSE),
+    )
+    token_row = await res.fetchone()
+    if token_row:
+        tok_exp_dt = _parse_utc_dt(token_row[2])
+        if tok_exp_dt and tok_exp_dt <= datetime.now(timezone.utc):
+            token_row = None
+
+    if not token_row:
+        raise HTTPException(
+            status_code=400,
+            detail="No active Secure PIN Reset request found or verification code has expired. Please request a new code.",
+        )
+
+    token_id, user_id, _, token_hash, stored_otp_hash, legacy_code, attempts, _ = token_row
+    current_attempts = int(attempts or 0)
+    if current_attempts >= PIN_RESET_MAX_ATTEMPTS:
+        await conn.execute("UPDATE pin_reset_tokens SET used_at = NOW() WHERE id = %s", (token_id,))
+        await conn.commit()
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed Secure PIN Reset verification attempts. Please request a new verification code.",
+        )
+
+    if stored_otp_hash:
+        expected_hash = _hash_pin_reset_otp(email_clean, code_clean, str(token_hash or ""))
+        otp_valid = hmac.compare_digest(expected_hash, str(stored_otp_hash))
+    elif legacy_code and legacy_code not in ("HASHED", "NEON_OTP"):
+        otp_valid = secrets.compare_digest(str(legacy_code), code_clean)
+    else:
+        otp_valid = False
+
+    if not otp_valid:
+        new_attempts = current_attempts + 1
+        if new_attempts >= PIN_RESET_MAX_ATTEMPTS:
+            await conn.execute(
+                "UPDATE pin_reset_tokens SET attempts = %s, used_at = NOW() WHERE id = %s",
+                (new_attempts, token_id),
+            )
+            await conn.commit()
+            raise HTTPException(
+                status_code=429,
+                detail="Maximum Secure PIN Reset verification attempts exceeded. Please request a new verification code.",
+            )
+        await conn.execute(
+            "UPDATE pin_reset_tokens SET attempts = %s WHERE id = %s",
+            (new_attempts, token_id),
+        )
+        await conn.commit()
+        raise HTTPException(status_code=400, detail="Invalid or expired Secure PIN Reset verification code.")
+
+    return token_id, user_id
+
+
 @app.post("/api/auth/forgot-secure-pin", tags=["Authentication"])
 async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
-    """Initiate secure recovery flow for forgotten PIN via configured transactional email."""
+    """Initiate Secure PIN Reset using purpose-specific SECURE_PIN_RESET OTP and email template (isolated from sign-in OTP)."""
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
-    await enforce_rate_limit(f"forgot_pin:ip:{ip_address}", "forgot_password")
-    await enforce_rate_limit(f"forgot_pin:email:{email_clean}", "forgot_password")
+
+    # If caller supplies a Bearer session token (e.g. from User Dashboard), enforce identity match
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        bearer_token = auth_header[7:].strip()
+        if bearer_token:
+            payload = decode_token(bearer_token)
+            token_email = str(payload.get("email") or "").strip().lower()
+            if token_email and token_email != email_clean:
+                raise HTTPException(status_code=403, detail="Cannot request a Secure PIN Reset for another user account.")
+
     if not email_service_configured():
         raise HTTPException(
             status_code=503,
-            detail="PIN recovery email delivery is unavailable because SMTP is not configured on the server."
+            detail=(
+                "Purpose-specific Secure PIN Reset email delivery is unavailable because transactional email "
+                "(RESEND_API_KEY + SECURE_PIN_RESET_FROM_EMAIL or SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL) "
+                "is not configured. Neon Auth shared templates only support sign-in/password-reset and cannot be reused for Secure PIN Reset."
+            ),
         )
 
-    res = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
+    await enforce_rate_limit(f"forgot_pin:ip:{ip_address}", "forgot_password")
+    await enforce_rate_limit(f"forgot_pin:email:{email_clean}", "forgot_password")
+    await enforce_rate_limit(
+        f"forgot_pin:cooldown:{email_clean}",
+        max_requests=1,
+        window_seconds=30,
+        detail="Please wait 30 seconds before requesting another Secure PIN Reset verification code.",
+    )
+
+    res = await conn.execute("SELECT id, name, email_verified, is_active FROM users WHERE email = %s", (email_clean,))
     user = await res.fetchone()
-    if not user:
+    if not user or not bool(user[2]) or not bool(user[3]):
         return {
             "status": "SUCCESS",
-            "message": f"If an account is associated with {email_clean}, a recovery code has been sent.",
-            "email": email_clean
+            "provider": "purpose_specific_email",
+            "purpose": PIN_RESET_PURPOSE,
+            "message": f"If an account exists for {email_clean}, a Secure PIN Reset verification code has been sent.",
+            "email": email_clean,
         }
 
     user_id = user[0]
-    recovery_code = "".join(secrets.choice("0123456789") for _ in range(6))
+    display_name = str(user[1]).strip() if len(user) > 1 and user[1] else ""
+    if not display_name:
+        display_name = email_clean.split("@")[0] or "User"
+
     token_str = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token_str.encode()).hexdigest()
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    recovery_code = "".join(secrets.choice("0123456789") for _ in range(6))
+    otp_hash = _hash_pin_reset_otp(email_clean, recovery_code, token_hash)
 
+    # Invalidate prior unused Secure PIN Reset requests for this email so older OTPs cannot be replayed
     await conn.execute(
-        """INSERT INTO pin_reset_tokens 
-           (user_id, email, token_hash, recovery_code, expires_at, created_at)
-           VALUES (%s, %s, %s, %s, %s, NOW())""",
-        (user_id, email_clean, token_hash, recovery_code, expires_at)
+        "UPDATE pin_reset_tokens SET used_at = NOW() WHERE email = %s AND used_at IS NULL",
+        (email_clean,),
+    )
+    await conn.execute(
+        """INSERT INTO pin_reset_tokens
+           (user_id, email, token_hash, recovery_code, purpose, otp_hash, attempts, expires_at, created_at)
+           VALUES (%s, %s, %s, 'HASHED', %s, %s, 0, %s, NOW())""",
+        (user_id, email_clean, token_hash, PIN_RESET_PURPOSE, otp_hash, expires_at),
     )
     await conn.commit()
 
     try:
-        await send_email(
-            recipient=email_clean,
-            subject="Your Adaptive Zero Trust Secure PIN recovery code",
-            text=(
-                "Hello,\n\n"
-                f"Your 6-digit Secure PIN recovery code is: {recovery_code}\n\n"
-                "This code expires in 15 minutes. If you did not request this, ignore this email."
-            ),
-        )
+        await send_pin_reset_email(user_name=display_name, recipient=email_clean, otp=recovery_code)
     except EmailDeliveryError as exc:
         await conn.execute("DELETE FROM pin_reset_tokens WHERE token_hash = %s", (token_hash,))
         await conn.commit()
-        raise HTTPException(status_code=503, detail=f"Failed to deliver PIN recovery email: {exc}")
+        raise HTTPException(status_code=503, detail=f"Failed to deliver Secure PIN Reset verification email: {exc}")
 
     await conn.execute(
-        """INSERT INTO audit_logs (id, user_id, action_type, status, details, created_at)
-           VALUES (%s, %s, 'FORGOT_PIN_REQUESTED', 'SUCCESS', %s, NOW())""",
-        (str(uuid.uuid4()), user_id, {"email": email_clean})
+        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+           VALUES (%s, %s, 'FORGOT_PIN_REQUESTED', 'SUCCESS', 'LOW', 'NORMAL', %s, %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            user_id,
+            ip_address,
+            {"provider": "purpose_specific_email", "purpose": PIN_RESET_PURPOSE, "email": email_clean},
+        ),
     )
     await conn.commit()
 
     return {
         "status": "SUCCESS",
-        "message": f"Security recovery code sent to {email_clean}.",
-        "email": email_clean
+        "provider": "purpose_specific_email",
+        "purpose": PIN_RESET_PURPOSE,
+        "message": "Recovery OTP sent successfully. Please check your registered email.",
+        "email": email_clean,
+    }
+
+
+@app.post("/api/auth/verify-secure-pin-otp", tags=["Authentication"])
+async def verify_secure_pin_otp_endpoint(
+    req: VerifySecurePinOtpRequest,
+    request: Request,
+    conn: DatabaseConnection = Depends(get_db),
+):
+    """Verify the 6-digit Secure PIN Reset OTP prior to setting a new PIN (purpose-bound to SECURE_PIN_RESET)."""
+    email_clean = req.email.strip().lower()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"reset_pin:ip:{ip_address}", "reset_password")
+    await enforce_rate_limit(f"reset_pin:email:{email_clean}", "reset_password")
+
+    code_clean = req.recovery_code.strip()
+    if not code_clean.isdigit() or len(code_clean) != 6:
+        raise HTTPException(status_code=400, detail="Enter a valid 6-digit Secure PIN Reset verification code.")
+
+    token_id, _ = await _validate_pin_reset_otp_record(conn, email_clean, code_clean)
+    await conn.execute("UPDATE pin_reset_tokens SET verified_at = NOW() WHERE id = %s", (token_id,))
+    await conn.commit()
+
+    return {
+        "status": "VERIFIED",
+        "purpose": PIN_RESET_PURPOSE,
+        "message": "Secure PIN Reset OTP verified successfully. Set your new 6-digit Secure PIN.",
+        "email": email_clean,
     }
 
 
 @app.post("/api/auth/reset-secure-pin", tags=["Authentication"])
 async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
-    """Reset forgotten Secure PIN with verified recovery code"""
+    """Complete 6-digit Secure PIN Reset after validating the purpose-specific SECURE_PIN_RESET OTP (isolated from sign-in)."""
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
     await enforce_rate_limit(f"reset_pin:ip:{ip_address}", "reset_password")
     await enforce_rate_limit(f"reset_pin:email:{email_clean}", "reset_password")
     code_clean = req.recovery_code.strip()
+
+    if not code_clean.isdigit() or len(code_clean) != 6:
+        raise HTTPException(status_code=400, detail="Enter a valid 6-digit Secure PIN Reset verification code.")
 
     if req.new_secret_pin.strip() != req.confirm_new_secret_pin.strip():
         raise HTTPException(status_code=400, detail="New Secure PIN values do not match.")
@@ -1946,21 +2110,8 @@ async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request
     if not is_valid:
         raise HTTPException(status_code=400, detail=validation_msg)
 
-    res = await conn.execute(
-        """SELECT id, user_id, expires_at FROM pin_reset_tokens
-           WHERE email = %s AND recovery_code = %s AND used_at IS NULL
-           ORDER BY created_at DESC LIMIT 1""",
-        (email_clean, code_clean)
-    )
-    token_row = await res.fetchone()
-    if token_row:
-        tok_exp_dt = _parse_utc_dt(token_row[2])
-        if tok_exp_dt and tok_exp_dt <= datetime.now(timezone.utc):
-            token_row = None
-    if not token_row:
-        raise HTTPException(status_code=400, detail="Invalid or expired recovery code. Please request a new one.")
+    _, user_id = await _validate_pin_reset_otp_record(conn, email_clean, code_clean)
 
-    token_id, user_id = token_row[0], token_row[1]
     new_hash = hash_secret_pin(req.new_secret_pin)
 
     await conn.execute(
@@ -1968,21 +2119,42 @@ async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request
            SET pin_hash = %s, secure_pin_configured = TRUE, 
                pin_failed_attempts = 0, pin_locked_until = NULL, pin_updated_at = NOW()
            WHERE id = %s""",
-        (new_hash, user_id)
+        (new_hash, user_id),
     )
-    await conn.execute("UPDATE pin_reset_tokens SET used_at = NOW() WHERE id = %s", (token_id,))
+    # Mark all unconsumed recovery tokens for this user/email as used (single-use enforcement)
+    await conn.execute(
+        "UPDATE pin_reset_tokens SET used_at = NOW() WHERE email = %s AND used_at IS NULL",
+        (email_clean,),
+    )
+    # Revoke active sessions so existing sessions must re-authenticate with the new PIN
+    await conn.execute(
+        "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE user_id = %s",
+        (user_id,),
+    )
     await conn.execute(
         """INSERT INTO audit_logs 
-           (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
-           VALUES (%s, %s, 'PIN_RESET_SUCCESS', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
-        (str(uuid.uuid4()), user_id, {"email": email_clean, "status": "Secure PIN reset successfully"})
+           (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+           VALUES (%s, %s, 'PIN_RESET_SUCCESS', 'SUCCESS', 'LOW', 'TRUSTED', %s, %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            user_id,
+            ip_address,
+            {
+                "provider": "purpose_specific_email",
+                "purpose": PIN_RESET_PURPOSE,
+                "email": email_clean,
+                "status": "Secure PIN reset successfully",
+            },
+        ),
     )
     await conn.commit()
 
     return {
         "status": "SUCCESS",
-        "message": "Secure PIN reset successfully. Please sign in using your new Secure PIN.",
-        "email": email_clean
+        "provider": "purpose_specific_email",
+        "purpose": PIN_RESET_PURPOSE,
+        "message": "Secure PIN reset successfully. Please sign in using your new 6-digit Secure PIN.",
+        "email": email_clean,
     }
 
 
@@ -2090,59 +2262,190 @@ async def pin_setup_authenticated(
     return {"status": "SUCCESS", "message": "Secure PIN updated successfully."}
 
 
+def _map_neon_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, str]:
+    """Translate Neon Auth / Better Auth Email OTP error payloads into clear, non-sensitive responses."""
+    err_code = ""
+    raw_msg = ""
+    try:
+        err_data = resp.json()
+        if isinstance(err_data, dict):
+            err_code = str(err_data.get("code", "")).upper()
+            raw_msg = str(err_data.get("message") or err_data.get("detail") or "").strip()
+    except Exception:
+        raw_msg = (resp.text or "").strip()
+
+    lowered = raw_msg.lower()
+    if resp.status_code == 429 or "TOO_MANY" in err_code or "RATE_LIMIT" in err_code or "too many" in lowered or "rate limit" in lowered:
+        return 429, "Too many attempts. Please wait before requesting or retrying an OTP."
+    if "EXPIRED" in err_code or "expired" in lowered:
+        return 400, "This verification OTP has expired. Please request a new OTP."
+    if "INVALID_OTP" in err_code or "invalid otp" in lowered or "incorrect" in lowered:
+        return 400, "Invalid verification OTP. Please check the code and try again."
+    if resp.status_code >= 500:
+        return 502, default_msg
+    return (resp.status_code if resp.status_code >= 400 else 400), (raw_msg or default_msg)
+
+
 @app.post("/api/auth/forgot-password", tags=["Authentication"])
-async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request):
-    """Send a password reset link via configured SMTP transactional email."""
+async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
+    """Initiate password recovery by requesting an Email OTP through Neon Auth."""
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
     await enforce_rate_limit(f"forgot_pw:ip:{ip_address}", "forgot_password")
     await enforce_rate_limit(f"forgot_pw:email:{email_clean}", "forgot_password")
-    if not email_service_configured():
+
+    if not NEON_AUTH_URL:
         raise HTTPException(
             status_code=503,
-            detail="Password reset email delivery is unavailable because SMTP is not configured on the server."
+            detail="Neon Auth service URL is not configured on the server."
         )
+
     try:
-        await password_reset_service.generate_reset_token(email_clean)
-    except EmailDeliveryError as exc:
-        raise HTTPException(status_code=503, detail=f"Unable to dispatch password reset email: {exc}")
+        async with create_resilient_async_client(timeout=12.0) as client:
+            resp = await client.post(
+                f"{NEON_AUTH_URL}/email-otp/request-password-reset",
+                json={"email": email_clean},
+                headers={"Content-Type": "application/json", "Origin": FRONTEND_URL},
+            )
+            if resp.status_code not in (200, 201):
+                status_out, msg_out = _map_neon_otp_error(
+                    resp,
+                    "Unable to dispatch password reset OTP via Neon Auth."
+                )
+                raise HTTPException(status_code=status_out, detail=msg_out)
+    except HTTPException:
+        raise
+    except Exception as e:
+        diag = classify_neon_error(e, NEON_AUTH_URL)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        )
+
+    await conn.execute(
+        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+           VALUES (%s, NULL, 'PASSWORD_RESET_OTP_REQUESTED', 'SUCCESS', 'LOW', 'NORMAL', %s, %s, NOW())""",
+        (str(uuid.uuid4()), ip_address, {"provider": "neon_auth", "email": email_clean}),
+    )
+    await conn.commit()
 
     return {
         "status": "SUCCESS",
-        "message": f"If an account exists for {email_clean}, password reset instructions have been sent.",
-        "email": email_clean
+        "success": True,
+        "provider": "neon_auth",
+        "message": "If an account exists for this email address, a verification OTP has been sent via Neon Auth.",
+    }
+
+
+@app.post("/api/auth/verify-reset-otp", tags=["Authentication"])
+async def verify_reset_otp_endpoint(req: VerifyResetOtpRequest, request: Request):
+    """Verify the Neon Auth Email OTP for password recovery before allowing password entry."""
+    email_clean = req.email.strip().lower()
+    otp_clean = req.otp.strip()
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"verify_reset_otp:ip:{ip_address}", "reset_password")
+    await enforce_rate_limit(f"verify_reset_otp:email:{email_clean}", "reset_password")
+
+    if not otp_clean or not otp_clean.isdigit() or len(otp_clean) < 4:
+        raise HTTPException(status_code=400, detail="Enter a valid numeric verification OTP.")
+
+    if not NEON_AUTH_URL:
+        raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
+
+    try:
+        async with create_resilient_async_client(timeout=12.0) as client:
+            resp = await client.post(
+                f"{NEON_AUTH_URL}/email-otp/check-verification-otp",
+                json={"email": email_clean, "otp": otp_clean, "type": "forget-password"},
+                headers={"Content-Type": "application/json", "Origin": FRONTEND_URL},
+            )
+            if resp.status_code not in (200, 201):
+                status_out, msg_out = _map_neon_otp_error(
+                    resp,
+                    "Unable to verify OTP with Neon Auth."
+                )
+                raise HTTPException(status_code=status_out, detail=msg_out)
+    except HTTPException:
+        raise
+    except Exception as e:
+        diag = classify_neon_error(e, NEON_AUTH_URL)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        )
+
+    return {
+        "status": "SUCCESS",
+        "verified": True,
+        "message": "OTP verified successfully. You may now set a new password.",
     }
 
 
 @app.post("/api/auth/reset-password", tags=["Authentication"])
 async def reset_password_endpoint(req: ResetPasswordRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
-    """Verify password reset token, update password hash, and revoke active sessions."""
+    """Complete password recovery through Neon Auth OTP, sync password hash, and revoke active sessions."""
     email_clean = req.email.strip().lower()
+    otp_clean = (req.otp or req.token or "").strip()
     ip_address = request.client.host if request.client else "127.0.0.1"
     await enforce_rate_limit(f"reset_pw:ip:{ip_address}", "reset_password")
     await enforce_rate_limit(f"reset_pw:email:{email_clean}", "reset_password")
+
+    if not otp_clean or len(otp_clean) < 4:
+        raise HTTPException(status_code=400, detail="Verification OTP is required to reset password.")
 
     is_pwd_ok, pwd_msg = validate_password_strength(req.new_password)
     if not is_pwd_ok:
         raise HTTPException(status_code=400, detail=pwd_msg)
 
-    success = await password_reset_service.reset_password(email_clean, req.token.strip(), req.new_password)
-    if not success:
-        raise HTTPException(status_code=400, detail="Invalid or expired password reset token.")
+    if not NEON_AUTH_URL:
+        raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
 
+    try:
+        async with create_resilient_async_client(timeout=12.0) as client:
+            resp = await client.post(
+                f"{NEON_AUTH_URL}/email-otp/reset-password",
+                json={"email": email_clean, "otp": otp_clean, "password": req.new_password},
+                headers={"Content-Type": "application/json", "Origin": FRONTEND_URL},
+            )
+            if resp.status_code not in (200, 201):
+                status_out, msg_out = _map_neon_otp_error(
+                    resp,
+                    "Unable to reset password via Neon Auth."
+                )
+                raise HTTPException(status_code=status_out, detail=msg_out)
+    except HTTPException:
+        raise
+    except Exception as e:
+        diag = classify_neon_error(e, NEON_AUTH_URL)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        )
+
+    # Synchronize application password hash, revoke existing sessions, and record audit event
+    new_hash = hash_password(req.new_password)
     u_res = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
     u_row = await u_res.fetchone()
     if u_row:
+        target_uid = u_row[0]
         await conn.execute(
-            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
-               VALUES (%s, %s, 'PASSWORD_RESET_SUCCESS', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
-            (str(uuid.uuid4()), u_row[0], {"email": email_clean})
+            "UPDATE users SET password_hash = %s, updated_at = NOW() WHERE id = %s",
+            (new_hash, target_uid),
+        )
+        await conn.execute(
+            "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE user_id = %s",
+            (target_uid,),
+        )
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+               VALUES (%s, %s, 'PASSWORD_RESET_SUCCESS', 'SUCCESS', 'LOW', 'TRUSTED', %s, %s, NOW())""",
+            (str(uuid.uuid4()), target_uid, ip_address, {"provider": "neon_auth", "email": email_clean}),
         )
         await conn.commit()
 
     return {
         "status": "SUCCESS",
-        "message": "Password reset successfully. Existing sessions have been revoked; please sign in again."
+        "message": "Password reset successfully. Existing sessions have been revoked; please sign in with your new password.",
     }
 
 
@@ -2268,7 +2571,7 @@ async def get_my_profile(
 
 @app.post("/api/auth/logout", tags=["Authentication"])
 async def logout_user(
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(get_current_user_allow_locked),
     conn: DatabaseConnection = Depends(get_db)
 ):
     """Revoke active session, revoke current JWT JTI, and log out"""
@@ -3182,16 +3485,39 @@ async def revoke_admin_session(
 
 @app.get("/api/admin/sessions", tags=["Administration"])
 async def list_admin_sessions(
+    search: Optional[str] = None,
+    sort_order: str = "asc",
+    limit: int = 250,
     conn: DatabaseConnection = Depends(get_db),
     admin: Dict[str, Any] = Depends(get_current_admin_user)
 ):
-    """List active Zero Trust sessions"""
+    """List Zero Trust sessions with full server-side search and consistent numerical session ID ordering"""
+    safe_limit = max(1, min(int(limit or 250), 1000))
+    order_sql = "DESC" if str(sort_order or "").lower() == "desc" else "ASC"
+    where_sql = ""
+    params: List[Any] = []
+
+    if search and search.strip():
+        q = f"%{search.strip().lower()}%"
+        where_sql = """
+            WHERE (
+                LOWER(COALESCE(u.email, '')) LIKE %s
+                OR LOWER(COALESCE(u.name, '')) LIKE %s
+                OR LOWER(CAST(s.user_id AS TEXT)) LIKE %s
+                OR CAST(s.id AS TEXT) LIKE %s
+            )
+        """
+        params.extend([q, q, q, q])
+
+    params.append(safe_limit)
     res = await conn.execute(
-        """SELECT s.id, s.user_id, u.email, s.trust_score, s.risk_score, 
-                  s.is_active, s.step_up_required, s.ip_address, s.created_at, s.session_status 
-           FROM user_sessions s
-           LEFT JOIN users u ON s.user_id = u.id
-           ORDER BY s.id DESC LIMIT 50"""
+        f"""SELECT s.id, s.user_id, u.email, u.name, s.trust_score, s.risk_score, 
+                   s.is_active, s.step_up_required, s.ip_address, s.created_at, s.session_status 
+            FROM user_sessions s
+            LEFT JOIN users u ON s.user_id = u.id
+            {where_sql}
+            ORDER BY CAST(s.id AS INTEGER) {order_sql} LIMIT %s""",
+        tuple(params),
     )
     rows = await res.fetchall()
     return [
@@ -3199,13 +3525,14 @@ async def list_admin_sessions(
             "session_id": int(r[0]),
             "user_id": str(r[1]),
             "email": str(r[2] or "Unknown"),
-            "trust_score": float(r[3] or 50.0),
-            "risk_score": float(r[4] or 50.0),
-            "is_active": bool(r[5]),
-            "step_up_required": bool(r[6]),
-            "ip_address": str(r[7] or ""),
-            "created_at": str(r[8]),
-            "session_status": str(r[9] or ("ACTIVE" if r[5] else "REVOKED"))
+            "user_name": str(r[3] or "Operator"),
+            "trust_score": float(r[4] or 50.0),
+            "risk_score": float(r[5] or 50.0),
+            "is_active": bool(r[6]),
+            "step_up_required": bool(r[7]),
+            "ip_address": str(r[8] or ""),
+            "created_at": str(r[9]),
+            "session_status": str(r[10] or ("ACTIVE" if r[6] else "REVOKED"))
         }
         for r in rows
     ]
@@ -3324,7 +3651,7 @@ def _sanitize_csv_cell(value: Any) -> str:
 @app.get("/api/admin/reports/activity-statement", tags=["Administration"])
 async def download_activity_statement(
     period: str = "day",  # "hour", "day", "month", "custom"
-    format: str = "csv",  # "csv", "json"
+    format: str = "pdf",  # "pdf", "csv", "json" (json reserved for internal table preview)
     user_id: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -3333,7 +3660,7 @@ async def download_activity_statement(
 ):
     """
     Download authoritative User Activity Statement across configured time ranges
-    (1 Hour, 1 Day, 1 Month, or Custom range) in CSV or JSON format with CSV formula sanitization.
+    (1 Hour, 1 Day, 1 Month, or Custom range) in human-readable PDF or CSV format.
     """
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if period == "hour":
@@ -3364,13 +3691,22 @@ async def download_activity_statement(
     params: List[Any] = [since, until]
 
     if user_id:
-        query += " AND a.user_id = %s"
+        query += " AND CAST(a.user_id AS TEXT) = %s"
         params.append(user_id)
 
     query += " ORDER BY a.created_at DESC LIMIT 5000"
 
     res = await conn.execute(query, tuple(params))
     rows = await res.fetchall()
+
+    target_user_label = "All Users (Entire Workspace)"
+    if user_id:
+        u_lbl_res = await conn.execute("SELECT name, email FROM users WHERE CAST(id AS TEXT) = %s LIMIT 1", (user_id,))
+        u_lbl_row = await u_lbl_res.fetchone()
+        if u_lbl_row:
+            target_user_label = f"{u_lbl_row[0] or 'Operator'} ({u_lbl_row[1]})"
+        else:
+            target_user_label = f"User ID {user_id}"
 
     admin_uid = None
     if admin.get("id"):
@@ -3379,38 +3715,41 @@ async def download_activity_statement(
         except Exception:
             admin_uid = None
 
-    await conn.execute(
-        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
-           VALUES (%s, %s, 'ADMIN_ACTIVITY_STATEMENT_DOWNLOADED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
-        (str(uuid.uuid4()), admin_uid, json.dumps({
-            "period": period,
-            "format": format,
-            "target_user_id": user_id or "ALL",
-            "performed_by": admin.get("id", "admin"),
-            "record_count": len(rows),
-            "since": since.isoformat(),
-            "until": until.isoformat()
-        }))
-    )
-    await conn.commit()
+    fmt_lower = format.lower().strip()
+    if fmt_lower != "json":
+        await conn.execute(
+            """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
+               VALUES (%s, %s, 'ADMIN_ACTIVITY_STATEMENT_DOWNLOADED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
+            (str(uuid.uuid4()), admin_uid, json.dumps({
+                "period": period,
+                "format": fmt_lower,
+                "target_user_id": user_id or "ALL",
+                "performed_by": admin.get("id", "admin"),
+                "record_count": len(rows),
+                "since": since.isoformat() + "Z",
+                "until": until.isoformat() + "Z"
+            }))
+        )
+        await conn.commit()
 
-    if format.lower() == "json":
-        records = [
-            {
-                "event_id": str(r[0]),
-                "timestamp": str(r[1]),
-                "user_id": str(r[2] or ""),
-                "email": str(r[3] or "system"),
-                "name": str(r[4] or "System"),
-                "action": str(r[5]),
-                "status": str(r[6]),
-                "risk_level": str(r[7] or "LOW"),
-                "trust_level": str(r[8] or "TRUSTED"),
-                "ip_address": str(r[9] or ""),
-                "details": r[10]
-            }
-            for r in rows
-        ]
+    records = [
+        {
+            "event_id": str(r[0]),
+            "timestamp": str(r[1]),
+            "user_id": str(r[2] or ""),
+            "email": str(r[3] or "system"),
+            "name": str(r[4] or "System"),
+            "action": str(r[5]),
+            "status": str(r[6]),
+            "risk_level": str(r[7] or "LOW"),
+            "trust_level": str(r[8] or "TRUSTED"),
+            "ip_address": str(r[9] or ""),
+            "details": r[10]
+        }
+        for r in rows
+    ]
+
+    if fmt_lower == "json":
         return {
             "statement_type": "User Activity Statement",
             "generated_at": now.isoformat() + "Z",
@@ -3421,33 +3760,56 @@ async def download_activity_statement(
             "records": records
         }
 
+    if fmt_lower == "pdf":
+        pdf_bytes = await asyncio.to_thread(
+            build_activity_statement_pdf,
+            records=records,
+            period=period,
+            since_iso=since.isoformat() + "Z",
+            until_iso=until.isoformat() + "Z",
+            generated_at_iso=now.isoformat() + "Z",
+            target_user_label=target_user_label,
+        )
+        filename = f"user_activity_statement_{period}_{now.strftime('%Y%m%d_%H%M%S')}.pdf"
+        return StreamingResponse(
+            io.BytesIO(pdf_bytes),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0"
+            }
+        )
+
     output = io.StringIO()
     writer = csv.writer(output, quoting=csv.QUOTE_MINIMAL)
     writer.writerow([
-        "Event ID", "Timestamp (UTC)", "User ID", "User Email", "User Name",
-        "Action Type", "Status", "Risk Level", "Trust Level", "IP Address", "Details"
+        "Event ID", "Timestamp (IST)", "User ID", "User Email", "User Name",
+        "Action Type", "Status", "Risk Level", "Trust Level", "IP Address", "Security Explanation"
     ])
 
-    for r in rows:
-        detail_str = ""
-        if r[10]:
-            try:
-                detail_str = json.dumps(r[10]) if not isinstance(r[10], str) else r[10]
-            except Exception:
-                detail_str = str(r[10])
+    for rec in records:
+        plain_explanation = format_audit_reason_en(
+            rec["action"],
+            status=rec["status"],
+            risk_level=rec["risk_level"],
+            trust_level=rec["trust_level"],
+            raw_details=rec["details"],
+        )
 
         writer.writerow([
-            _sanitize_csv_cell(r[0]),
-            _sanitize_csv_cell(r[1]),
-            _sanitize_csv_cell(r[2] or "N/A"),
-            _sanitize_csv_cell(r[3] or "system@zerotrust.ai"),
-            _sanitize_csv_cell(r[4] or "System"),
-            _sanitize_csv_cell(r[5]),
-            _sanitize_csv_cell(r[6]),
-            _sanitize_csv_cell(r[7] or "LOW"),
-            _sanitize_csv_cell(r[8] or "TRUSTED"),
-            _sanitize_csv_cell(r[9] or "127.0.0.1"),
-            _sanitize_csv_cell(detail_str[:250])
+            _sanitize_csv_cell(rec["event_id"]),
+            _sanitize_csv_cell(format_timestamp_ist(rec["timestamp"])),
+            _sanitize_csv_cell(rec["user_id"] or "N/A"),
+            _sanitize_csv_cell(rec["email"] if rec["email"] != "system" else "system@zerotrust.ai"),
+            _sanitize_csv_cell(rec["name"] or "System"),
+            _sanitize_csv_cell(rec["action"]),
+            _sanitize_csv_cell(rec["status"]),
+            _sanitize_csv_cell(rec["risk_level"]),
+            _sanitize_csv_cell(rec["trust_level"]),
+            _sanitize_csv_cell(rec["ip_address"] or "127.0.0.1"),
+            _sanitize_csv_cell(plain_explanation[:300])
         ])
 
     csv_data = output.getvalue()
@@ -3497,15 +3859,52 @@ async def get_ai_monitoring_overview(
     conf_row = await conf_res.fetchone()
     avg_confidence = round(float(conf_row[0]), 2) if conf_row and conf_row[0] is not None else None
 
+    eval_data = ml_trainer.get_evaluation_metrics()
+    has_eval = isinstance(eval_data, dict) and bool(eval_data.get("best_model_metrics"))
+    val_report_path = os.path.join(os.path.dirname(__file__), "..", "data", "processed", "dataset_validation_report.json")
+    val_report: Dict[str, Any] = {}
+    if os.path.exists(val_report_path):
+        try:
+            with open(val_report_path, "r", encoding="utf-8") as vf:
+                val_report = json.load(vf)
+        except Exception:
+            val_report = {}
+
+    best_model_name = eval_data.get("best_model") if has_eval else None
+    best_metrics = eval_data.get("best_model_metrics", {}) if has_eval else {}
+
     return {
-        "status": "operational",
-        "primary_model": "Isolation Forest + Gradient Boosting XAI Ensemble",
-        "model_version": "XAI-IsolationForest-GBM-v2.1",
-        "dataset_provenance": "Synthetic CICIDS2026 Network Flow Benchmark (data/generate_dataset.py)",
-        "training_sample_count": 4199,
-        "test_sample_count": 900,
-        "validation_sample_count": 901,
-        "total_dataset_samples": 6000,
+        "status": "operational" if ml_trainer.network_model is not None else "model_unavailable",
+        "primary_model": f"{best_model_name or 'Network Classifier'} (CICIDS2017) + Behavioral Isolation Forest",
+        "model_version": "XAI-IsolationForest-CICIDS2017-v3.0",
+        "best_model": best_model_name,
+        "model_status": "trained_and_loaded" if ml_trainer.network_model is not None else "untrained",
+        "dataset_name": eval_data.get("dataset") or val_report.get("dataset_name") or "CICIDS2017 (Cleaned / Unified Multi-Class Dataset)",
+        "dataset_source": "Cleaned/Unified CICIDS2017-schema network flow CSV (data/raw/CICIDS2017/CICIDS2017.csv)",
+        "dataset_provenance": eval_data.get("provenance_note") or val_report.get("provenance_note") or "Cleaned/Unified CICIDS2017 Dataset (data/raw/CICIDS2017/CICIDS2017.csv)",
+        "dataset_type": eval_data.get("dataset_type") or val_report.get("dataset_type") or "cleaned_unified_dataset",
+        "dataset_sha256": eval_data.get("dataset_sha256") or val_report.get("dataset_sha256"),
+        "feature_count": eval_data.get("feature_count") or val_report.get("feature_count") or 78,
+        "rfe_selected_features_count": eval_data.get("rfe_selected_features_count") or 15,
+        "attack_categories_count": eval_data.get("attack_categories_count") or val_report.get("attack_categories_count") or 16,
+        "total_classes_count": eval_data.get("total_classes_count") or val_report.get("total_classes_count") or 17,
+        "original_cicids2017_categories": eval_data.get("original_cicids2017_categories") or val_report.get("original_cicids2017_categories") or [],
+        "extended_2026_categories": eval_data.get("extended_2026_categories") or val_report.get("extended_2026_categories") or [],
+        "label_distribution": eval_data.get("label_distribution") or val_report.get("label_distribution") or {},
+        "training_sample_count": eval_data.get("train_sample_size") or 0,
+        "test_sample_count": eval_data.get("test_sample_size") or 0,
+        "validation_sample_count": eval_data.get("validation_sample_size") or 0,
+        "total_dataset_samples": eval_data.get("total_dataset_samples") or val_report.get("total_records") or 0,
+        "last_trained_at": eval_data.get("evaluation_timestamp") if has_eval else None,
+        "model_evaluation_metrics": best_metrics,
+        "model_benchmarks": eval_data.get("model_benchmarks", {}) if has_eval else {},
+        "dataset_validation": {
+            "missing_values_count": val_report.get("missing_values_count"),
+            "infinite_values_count": val_report.get("infinite_values_count"),
+            "duplicate_records_count": val_report.get("duplicate_records_count"),
+            "null_labels_count": val_report.get("null_labels_count"),
+            "class_imbalance": val_report.get("class_imbalance"),
+        } if val_report else None,
         "total_evaluations": total_decisions,
         "anomalies_flagged": anomalies_count,
         "average_inference_latency_ms": avg_latency,
@@ -3610,11 +4009,20 @@ async def get_audit_logs(
 
     where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
     params.append(limit)
+    # Prefix ambiguous column references with 'a.' when joining users
+    where_sql_joined = (
+        where_sql
+        .replace("user_id =", "a.user_id =")
+        .replace("created_at >=", "a.created_at >=")
+        .replace("action_type NOT LIKE", "a.action_type NOT LIKE")
+    )
     query = f"""
-        SELECT id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at
-        FROM audit_logs
-        {where_sql}
-        ORDER BY created_at {order_dir} LIMIT %s
+        SELECT a.id, a.user_id, a.action_type, a.status, a.risk_level, a.trust_level,
+               a.ip_address, a.details, a.created_at, u.email, u.name
+        FROM audit_logs a
+        LEFT JOIN users u ON a.user_id = u.id
+        {where_sql_joined}
+        ORDER BY a.created_at {order_dir} LIMIT %s
     """
     res = await conn.execute(query, tuple(params))
 
@@ -3624,16 +4032,47 @@ async def get_audit_logs(
         raw_ts = r[8]
         iso_ts = raw_ts.isoformat() if hasattr(raw_ts, "isoformat") else (str(raw_ts) if raw_ts else None)
         action_name = str(r[2])
+        raw_details = r[7]
+        parsed_details: Optional[Dict[str, Any]] = None
+        if isinstance(raw_details, dict):
+            parsed_details = raw_details
+        elif isinstance(raw_details, str) and raw_details.strip().startswith("{"):
+            try:
+                cand = json.loads(raw_details)
+                if isinstance(cand, dict):
+                    parsed_details = cand
+            except Exception:
+                parsed_details = None
+
+        db_email = str(r[9]).strip() if r[9] else ""
+        details_email = str(parsed_details.get("email")).strip() if parsed_details and parsed_details.get("email") else ""
+        if db_email:
+            resolved_email = db_email
+        elif details_email:
+            resolved_email = f"{details_email} (Deleted)" if action_name == "ADMIN_USER_DELETED" else details_email
+        elif action_name.startswith("ADMIN_") or (parsed_details and parsed_details.get("performed_by") == "admin"):
+            resolved_email = os.getenv("ADMIN_EMAIL", "admin@gateway.internal")
+        elif r[1]:
+            resolved_email = "Deleted / Unavailable"
+        else:
+            resolved_email = "System"
+
+        resolved_session_id = parsed_details.get("session_id") if parsed_details else None
         results.append({
             "id": str(r[0]),
+            "event_id": str(r[0]),
             "user_id": str(r[1] or ""),
+            "user_email": resolved_email,
+            "email": resolved_email,
+            "user_name": str(r[10] or "") if r[10] else None,
+            "session_id": resolved_session_id,
             "action": action_name,
             "action_type": action_name,
             "status": str(r[3] or "SUCCESS"),
             "risk_level": str(r[4] or "LOW"),
             "trust_level": str(r[5] or "TRUSTED"),
             "ip_address": str(r[6] or "127.0.0.1"),
-            "details": r[7] if isinstance(r[7], dict) else str(r[7] or ""),
+            "details": parsed_details if parsed_details is not None else str(raw_details or ""),
             "timestamp": iso_ts,
             "created_at": iso_ts,
             "recorded_at": iso_ts
@@ -3793,9 +4232,13 @@ async def simulate_cloud_failover(
 
 @app.get("/api/policies/active", tags=["Zero Trust Policies"])
 @app.get("/api/policies", tags=["Zero Trust Policies"])
-async def get_active_policies(current_user: Dict[str, Any] = Depends(get_current_user)):
-    """List all active Zero Trust access policies and rules"""
-    return await policy_engine.get_active_policies()
+async def get_active_policies(
+    include_disabled: bool = False,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """List Zero Trust access policies and rules (include_disabled permitted for administrators)."""
+    show_all = bool(include_disabled and current_user.get("role") == "admin")
+    return await policy_engine.get_active_policies(include_disabled=show_all)
 
 
 @app.post("/api/policies", tags=["Zero Trust Policies"])
@@ -3805,13 +4248,134 @@ async def create_policy(
     conn: DatabaseConnection = Depends(get_db)
 ):
     """Create a new Zero Trust policy (Admin Only)"""
+    name_clean = req.name.strip()
+    if len(name_clean) < 2:
+        raise HTTPException(status_code=400, detail="Policy name must be at least 2 characters.")
+    policy_type_clean = (req.policy_type or "adaptive_mfa").strip() or "adaptive_mfa"
+    is_enabled = bool(req.enabled)
     await conn.execute(
-        """INSERT INTO trust_policies (name, description, policy_type, priority, enabled, created_at)
-           VALUES (%s, %s, %s, %s, TRUE, NOW())""",
-        (req.name, req.description, req.policy_type, req.priority)
+        """INSERT INTO trust_policies (name, description, policy_type, priority, enabled, is_active, min_trust_score, max_risk_score, created_at, updated_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())""",
+        (
+            name_clean,
+            (req.description or "").strip(),
+            policy_type_clean,
+            int(req.priority),
+            is_enabled,
+            is_enabled,
+            req.min_trust_score if req.min_trust_score is not None else 60.0,
+            req.max_risk_score if req.max_risk_score is not None else 40.0,
+        ),
+    )
+    created_res = await conn.execute(
+        "SELECT id FROM trust_policies WHERE name = %s ORDER BY id DESC LIMIT 1",
+        (name_clean,),
+    )
+    created_row = await created_res.fetchone()
+    created_id = int(created_row[0]) if created_row else None
+    await conn.execute(
+        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
+           VALUES (%s, NULL, 'ADMIN_POLICY_CREATED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            json.dumps({
+                "policy_id": created_id,
+                "name": name_clean,
+                "policy_type": policy_type_clean,
+                "priority": int(req.priority),
+                "performed_by": admin_user.get("id", "admin"),
+            }),
+        ),
     )
     await conn.commit()
-    return {"status": "SUCCESS", "message": "Policy created."}
+    return {"status": "SUCCESS", "policy_id": created_id, "message": "Policy created."}
+
+
+@app.put("/api/policies/{policy_id}", tags=["Zero Trust Policies"])
+async def update_policy(
+    policy_id: int,
+    req: PolicyUpdateRequest,
+    admin_user: Dict[str, Any] = Depends(get_current_admin_user),
+    conn: DatabaseConnection = Depends(get_db)
+):
+    """Update an existing Zero Trust policy (Admin Only)"""
+    existing = await (await conn.execute("SELECT id, name FROM trust_policies WHERE id = %s", (policy_id,))).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Policy not found.")
+
+    name_clean = req.name.strip()
+    if len(name_clean) < 2:
+        raise HTTPException(status_code=400, detail="Policy name must be at least 2 characters.")
+
+    is_enabled = bool(req.enabled)
+    await conn.execute(
+        """UPDATE trust_policies
+           SET name = %s, description = %s, policy_type = %s, priority = %s,
+               enabled = %s, is_active = %s, min_trust_score = %s, max_risk_score = %s, updated_at = NOW()
+           WHERE id = %s""",
+        (
+            name_clean,
+            (req.description or "").strip(),
+            req.policy_type.strip() or "adaptive_mfa",
+            int(req.priority),
+            is_enabled,
+            is_enabled,
+            req.min_trust_score,
+            req.max_risk_score,
+            policy_id,
+        ),
+    )
+    await conn.execute(
+        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
+           VALUES (%s, NULL, 'ADMIN_POLICY_UPDATED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            json.dumps({
+                "policy_id": policy_id,
+                "name": name_clean,
+                "enabled": bool(req.enabled),
+                "priority": int(req.priority),
+                "performed_by": admin_user.get("id", "admin"),
+            }),
+        ),
+    )
+    await conn.commit()
+    return {"status": "SUCCESS", "policy_id": policy_id, "message": "Policy updated successfully."}
+
+
+@app.delete("/api/policies/{policy_id}", tags=["Zero Trust Policies"])
+async def delete_policy(
+    policy_id: int,
+    admin_user: Dict[str, Any] = Depends(get_current_admin_user),
+    conn: DatabaseConnection = Depends(get_db)
+):
+    """Delete a Zero Trust policy and clean up dependent rule/evaluation references safely (Admin Only)"""
+    existing = await (await conn.execute("SELECT id, name FROM trust_policies WHERE id = %s", (policy_id,))).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Policy not found.")
+
+    policy_name = str(existing[1] or f"Policy #{policy_id}")
+
+    # Preserve historical policy_audit_logs while clearing policy_id references cleanly
+    await conn.execute("UPDATE policy_audit_logs SET policy_id = NULL WHERE policy_id = %s", (policy_id,))
+    await conn.execute("DELETE FROM policy_rules WHERE policy_id = %s", (policy_id,))
+    await conn.execute("DELETE FROM policy_evaluations WHERE policy_id = %s", (policy_id,))
+    await conn.execute("DELETE FROM trust_policies WHERE id = %s", (policy_id,))
+
+    await conn.execute(
+        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
+           VALUES (%s, NULL, 'ADMIN_POLICY_DELETED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            json.dumps({
+                "policy_id": policy_id,
+                "name": policy_name,
+                "performed_by": admin_user.get("id", "admin"),
+            }),
+        ),
+    )
+    await conn.commit()
+    return {"status": "SUCCESS", "deleted_policy_id": policy_id, "message": "Zero Trust policy deleted successfully."}
 
 # ============================================================================
 # RESEARCH EVALUATION & IEEE BASELINE COMPARISON
@@ -3877,6 +4441,24 @@ async def get_compliance_score(
 # ============================================================================
 
 # 1. USER PROFILE ENDPOINTS
+def _role_permissions(role: str) -> List[str]:
+    if str(role).lower() == "admin":
+        return [
+            "Full System & Security Operations Access",
+            "Zero Trust Policy Create / Edit / Delete",
+            "Threat Simulation Lab Execution",
+            "Compliance Statement & Audit Export",
+            "User Lifecycle Governance",
+        ]
+    return [
+        "Personal Security Operations Dashboard",
+        "Continuous Authentication & Self-Service MFA / PIN",
+        "Explainable AI (XAI) Decision Inspection",
+        "Isolated Personal Audit & Security Event History",
+        "Profile Name & Inactivity Timeout Configuration",
+    ]
+
+
 @app.get("/api/user/profile", tags=["User Profile"])
 async def get_user_profile(
     current_user: Dict[str, Any] = Depends(get_current_user),
@@ -3889,7 +4471,10 @@ async def get_user_profile(
             "name": "System Administrator",
             "email": current_user.get("email") or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
             "role": "admin",
+            "permissions": _role_permissions("admin"),
             "account_status": "ACTIVE",
+            "email_verified": True,
+            "created_at": None,
             "mfa_status": "CONFIGURED",
             "pin_configured": True,
             "mfa_methods": [{"method": "Admin Access Key", "configured": True, "type": "Privileged Session"}],
@@ -3903,7 +4488,8 @@ async def get_user_profile(
 
     u_res = await conn.execute(
         """SELECT id, email, name, role, is_active, mfa_enabled, secure_pin_configured, 
-                  last_login, last_failed_login, last_failed_login_reason, created_at
+                  last_login, last_failed_login, last_failed_login_reason, created_at,
+                  email_verified, is_suspended, is_blocked
            FROM users WHERE CAST(id AS TEXT) = %s""",
         (uid,)
     )
@@ -3914,15 +4500,19 @@ async def get_user_profile(
     email = str(u_row[1])
     name = str(u_row[2]).strip() if u_row[2] else ""
     if not name or name in ("Operator", "Security Operator"):
-        try:
-            na_res = await conn.execute('SELECT name FROM neon_auth."user" WHERE email = %s LIMIT 1', (email.lower(),))
-            na_row = await na_res.fetchone()
-            if na_row and na_row[0] and str(na_row[0]).strip():
-                name = str(na_row[0]).strip()
-                await conn.execute("UPDATE users SET name = %s WHERE CAST(id AS TEXT) = %s", (name, uid))
-                await conn.commit()
-        except Exception:
-            pass
+        if db_manager.is_postgres:
+            try:
+                na_res = await conn.execute('SELECT name FROM neon_auth."user" WHERE email = %s LIMIT 1', (email.lower(),))
+                na_row = await na_res.fetchone()
+                if na_row and na_row[0] and str(na_row[0]).strip():
+                    name = str(na_row[0]).strip()
+                    await conn.execute("UPDATE users SET name = %s WHERE CAST(id AS TEXT) = %s", (name, uid))
+                    await conn.commit()
+            except Exception:
+                try:
+                    await conn.rollback()
+                except Exception:
+                    pass
     if not name:
         name = email.split("@")[0]
     role = str(u_row[3] or "operator")
@@ -3932,15 +4522,35 @@ async def get_user_profile(
     last_login = str(u_row[7]) if u_row[7] else None
     last_failed_login = str(u_row[8]) if u_row[8] else None
     last_failed_login_reason = str(u_row[9]) if u_row[9] else "None"
+    created_at = str(u_row[10]) if len(u_row) > 10 and u_row[10] else None
+    email_verified = bool(u_row[11]) if len(u_row) > 11 and u_row[11] is not None else True
+    is_suspended = bool(u_row[12]) if len(u_row) > 12 and u_row[12] is not None else False
+    is_blocked = bool(u_row[13]) if len(u_row) > 13 and u_row[13] is not None else False
+
+    if is_blocked:
+        account_status = "BLOCKED"
+    elif is_suspended:
+        account_status = "SUSPENDED"
+    elif is_active:
+        account_status = "ACTIVE"
+    else:
+        account_status = "LOCKED"
 
     # Fetch active session
-    s_res = await conn.execute(
-        """SELECT id, session_status, created_at, last_activity, ip_address, 
-                  trust_score, risk_score, inactivity_threshold_seconds 
-           FROM user_sessions WHERE CAST(user_id AS TEXT) = %s AND is_active = TRUE ORDER BY id DESC LIMIT 1""",
-        (uid,)
-    )
-    s_row = await s_res.fetchone()
+    s_row = None
+    try:
+        s_res = await conn.execute(
+            """SELECT id, session_status, created_at, last_activity, ip_address, 
+                      trust_score, risk_score, inactivity_threshold_seconds 
+               FROM user_sessions WHERE CAST(user_id AS TEXT) = %s AND is_active = TRUE ORDER BY id DESC LIMIT 1""",
+            (uid,)
+        )
+        s_row = await s_res.fetchone()
+    except Exception:
+        try:
+            await conn.rollback()
+        except Exception:
+            pass
     current_session = None
     if s_row:
         current_session = {
@@ -3949,20 +4559,33 @@ async def get_user_profile(
             "created_at": str(s_row[2]),
             "last_activity": str(s_row[3] or s_row[2]),
             "ip_address": str(s_row[4] or "127.0.0.1"),
-            "trust_score": float(s_row[5] or 75.0),
-            "risk_score": float(s_row[6] or 25.0),
+            "trust_score": float(s_row[5] if s_row[5] is not None else 75.0),
+            "risk_score": float(s_row[6] if s_row[6] is not None else 25.0),
             "inactivity_threshold_seconds": int(s_row[7] or 600)
         }
 
-    # Fetch device status
-    d_res = await conn.execute(
-        """SELECT device_fingerprint, is_trusted, platform, browser, last_used 
-           FROM user_devices WHERE CAST(user_id AS TEXT) = %s ORDER BY last_used DESC LIMIT 1""",
-        (uid,)
-    )
-    d_row = await d_res.fetchone()
+    # Fetch device status safely across both SQLite and PostgreSQL schemas
+    d_row = None
+    try:
+        d_res = await conn.execute(
+            """SELECT device_fingerprint, is_trusted,
+                      COALESCE(platform, os_name, 'Desktop Client'),
+                      COALESCE(browser, browser_name, 'Browser Session'),
+                      COALESCE(last_used, last_seen, created_at)
+               FROM user_devices
+               WHERE CAST(user_id AS TEXT) = %s
+               ORDER BY COALESCE(last_used, last_seen, created_at) DESC
+               LIMIT 1""",
+            (uid,)
+        )
+        d_row = await d_res.fetchone()
+    except Exception:
+        try:
+            await conn.rollback()
+        except Exception:
+            pass
     device_status = {
-        "fingerprint": str(d_row[0]) if d_row else "Primary Workstation Device",
+        "fingerprint": str(d_row[0] or "Primary Workstation Device") if d_row else "Primary Workstation Device",
         "is_trusted": bool(d_row[1]) if d_row else True,
         "platform": str(d_row[2]) if d_row and d_row[2] else "Desktop Client",
         "browser": str(d_row[3]) if d_row and d_row[3] else "Browser Session",
@@ -3978,7 +4601,10 @@ async def get_user_profile(
         "name": name,
         "email": email,
         "role": role,
-        "account_status": "ACTIVE" if is_active else "LOCKED",
+        "permissions": _role_permissions(role),
+        "account_status": account_status,
+        "email_verified": email_verified,
+        "created_at": created_at,
         "mfa_status": "CONFIGURED" if (mfa_enabled or pin_configured) else "NOT_CONFIGURED",
         "pin_configured": pin_configured,
         "mfa_methods": [
@@ -4007,16 +4633,24 @@ async def update_user_profile(
     conn: DatabaseConnection = Depends(get_db)
 ):
     uid = str(current_user["id"])
-    if not req.name or not req.name.strip():
-        raise HTTPException(status_code=400, detail="Name cannot be empty")
-    
-    clean_name = req.name.strip()
-    await conn.execute("UPDATE users SET name = %s WHERE CAST(id AS TEXT) = %s", (clean_name, uid))
-    
-    audit_id = str(uuid.uuid4())
-    # Ensure FK is respected if user exists
+    clean_name = (req.name or "").strip()
+    if len(clean_name) < 2:
+        raise HTTPException(status_code=400, detail="Name must be at least 2 characters.")
+    if len(clean_name) > 120:
+        raise HTTPException(status_code=400, detail="Name cannot exceed 120 characters.")
+
     u_chk = await conn.execute("SELECT id FROM users WHERE CAST(id AS TEXT) = %s", (uid,))
-    valid_fk = (await u_chk.fetchone())
+    valid_fk = await u_chk.fetchone()
+    if not valid_fk and uid != "admin":
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if valid_fk:
+        await conn.execute(
+            "UPDATE users SET name = %s, updated_at = NOW() WHERE CAST(id AS TEXT) = %s",
+            (clean_name, uid),
+        )
+
+    audit_id = str(uuid.uuid4())
     db_uid = valid_fk[0] if valid_fk else None
 
     await conn.execute(
@@ -4099,19 +4733,27 @@ async def get_user_devices(
 ):
     uid = str(current_user["id"])
     res = await conn.execute(
-        """SELECT id, device_fingerprint, is_trusted, platform, browser, trust_score, last_used, created_at 
-           FROM user_devices WHERE CAST(user_id AS TEXT) = %s ORDER BY last_used DESC LIMIT 20""",
+        """SELECT id, device_fingerprint, is_trusted,
+                  COALESCE(platform, os_name, 'Desktop Client'),
+                  COALESCE(browser, browser_name, 'Browser Session'),
+                  trust_score,
+                  COALESCE(last_used, last_seen, created_at),
+                  created_at
+           FROM user_devices
+           WHERE CAST(user_id AS TEXT) = %s
+           ORDER BY COALESCE(last_used, last_seen, created_at) DESC
+           LIMIT 20""",
         (uid,)
     )
     rows = await res.fetchall()
     return [
         {
             "id": int(r[0]),
-            "fingerprint": str(r[1]),
+            "fingerprint": str(r[1] or "Primary Workstation Device"),
             "is_trusted": bool(r[2]),
             "platform": str(r[3] or "Desktop Client"),
             "browser": str(r[4] or "Browser Session"),
-            "trust_score": float(r[5] or 85.0),
+            "trust_score": float(r[5] if r[5] is not None else 85.0),
             "last_used": str(r[6] or r[7]),
             "created_at": str(r[7])
         }
@@ -4148,7 +4790,7 @@ async def update_inactivity_settings(
 @app.post("/api/session/lock", tags=["Session Protection"])
 async def lock_session(
     req: SessionLockRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    current_user: Dict[str, Any] = Depends(get_current_user_allow_locked),
     conn: DatabaseConnection = Depends(get_db)
 ):
     uid = str(current_user["id"])
@@ -4192,10 +4834,22 @@ async def lock_session(
 @app.post("/api/session/unlock", tags=["Session Protection"])
 async def unlock_session(
     req: SessionUnlockRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user),
+    request: Request,
+    current_user: Dict[str, Any] = Depends(get_current_user_allow_locked),
     conn: DatabaseConnection = Depends(get_db)
 ):
     uid = str(current_user["id"])
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"unlock_session:ip:{ip_address}", "pin")
+    await enforce_rate_limit(f"unlock_session:user:{uid}", "pin")
+
+    if req.secret_pin is not None:
+        pin_clean = req.secret_pin.strip()
+        if not pin_clean.isdigit() or len(pin_clean) != 6:
+            raise HTTPException(status_code=400, detail="Enter a valid 6-digit Secret PIN.")
+    elif not req.password:
+        raise HTTPException(status_code=400, detail="Enter your 6-digit Secret PIN or account password.")
+
     sid = req.session_id or current_user.get("session_id")
     if not sid:
         s_row = await (await conn.execute("SELECT id FROM user_sessions WHERE CAST(user_id AS TEXT) = %s AND is_active = TRUE ORDER BY id DESC LIMIT 1", (uid,))).fetchone()
@@ -4203,24 +4857,37 @@ async def unlock_session(
             raise HTTPException(status_code=404, detail="No session found")
         sid = s_row[0]
 
-    s_check = await conn.execute("SELECT id, user_id FROM user_sessions WHERE id = %s", (sid,))
+    s_check = await conn.execute("SELECT id, user_id, is_active, session_status FROM user_sessions WHERE id = %s", (sid,))
     s_row = await s_check.fetchone()
     if not s_row:
         raise HTTPException(status_code=404, detail="Session not found")
     if str(s_row[1]) != uid and current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Forbidden: You do not own this session")
+    if not s_row[2] or str(s_row[3] or "").upper() in ("REVOKED", "EXPIRED", "TERMINATED"):
+        raise HTTPException(status_code=401, detail="Session has expired or been revoked. Please sign in again.")
 
-    u_res = await conn.execute("SELECT pin_hash, password_hash, id FROM users WHERE CAST(id AS TEXT) = %s", (uid,))
+    u_res = await conn.execute(
+        "SELECT pin_hash, password_hash, id, pin_failed_attempts, pin_locked_until FROM users WHERE CAST(id AS TEXT) = %s",
+        (uid,)
+    )
     u_row = await u_res.fetchone()
     if not u_row:
         raise HTTPException(status_code=404, detail="User not found")
 
-    pin_hash, pwd_hash, db_uid = u_row[0], u_row[1], u_row[2]
+    pin_hash, pwd_hash, db_uid, pin_fails, pin_locked_until = u_row[0], u_row[1], u_row[2], int(u_row[3] or 0), u_row[4]
+    if req.secret_pin is not None and pin_locked_until:
+        locked_dt = _parse_utc_dt(pin_locked_until)
+        if locked_dt and locked_dt > datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=403,
+                detail="Account PIN verification temporarily locked due to repeated invalid attempts. Sign out or use Forgot Secure PIN."
+            )
+
     verified = False
     method = None
 
     if req.secret_pin and pin_hash:
-        if verify_secret_pin(req.secret_pin, pin_hash):
+        if verify_secret_pin(req.secret_pin.strip(), pin_hash):
             verified = True
             method = "SECRET_PIN"
     if not verified and req.password and pwd_hash:
@@ -4229,30 +4896,45 @@ async def unlock_session(
             method = "PASSWORD"
 
     if not verified:
+        if req.secret_pin is not None:
+            new_fails = pin_fails + 1
+            if new_fails >= 5:
+                lock_until = datetime.now(timezone.utc) + timedelta(minutes=15)
+                await conn.execute(
+                    "UPDATE users SET pin_failed_attempts = %s, pin_locked_until = %s WHERE id = %s",
+                    (new_fails, lock_until, db_uid)
+                )
+            else:
+                await conn.execute("UPDATE users SET pin_failed_attempts = %s WHERE id = %s", (new_fails, db_uid))
         await conn.execute(
             """INSERT INTO audit_logs 
-               (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
-               VALUES (%s, %s, 'SESSION_UNLOCK_FAILED', 'FAILURE', 'HIGH', 'SUSPICIOUS', %s, NOW())""",
-            (str(uuid.uuid4()), db_uid, json.dumps({"session_id": sid, "reason": "Invalid credentials provided"}))
+               (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+               VALUES (%s, %s, 'SESSION_UNLOCK_FAILED', 'FAILURE', 'HIGH', 'SUSPICIOUS', %s, %s, NOW())""",
+            (str(uuid.uuid4()), db_uid, ip_address, json.dumps({"session_id": sid, "reason": "Invalid credentials provided"}))
         )
         await conn.commit()
-        raise HTTPException(status_code=401, detail="Invalid Secret PIN or Password. Session remains locked.")
+        raise HTTPException(status_code=401, detail="Invalid 6-digit Secret PIN or Password. Session remains locked.")
 
+    await conn.execute(
+        "UPDATE users SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = %s",
+        (db_uid,)
+    )
     await conn.execute(
         "UPDATE user_sessions SET session_status = 'ACTIVE', locked_at = NULL, last_activity = NOW() WHERE id = %s",
         (sid,)
     )
     await conn.execute(
         """INSERT INTO audit_logs 
-           (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
-           VALUES (%s, %s, 'SESSION_UNLOCKED', 'SUCCESS', 'LOW', 'TRUSTED', %s, NOW())""",
-        (str(uuid.uuid4()), db_uid, json.dumps({"session_id": sid, "verification_method": method}))
+           (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+           VALUES (%s, %s, 'SESSION_UNLOCKED', 'SUCCESS', 'LOW', 'TRUSTED', %s, %s, NOW())""",
+        (str(uuid.uuid4()), db_uid, ip_address, json.dumps({"session_id": sid, "verification_method": method, "reason": "session_resumed"}))
     )
     await conn.commit()
     return {
         "session_status": "ACTIVE",
         "unlocked": True,
         "session_id": sid,
+        "verification_method": method,
         "message": f"Session unlocked successfully using {method}."
     }
 
@@ -5227,28 +5909,30 @@ async def get_behavioral_monitoring_accuracy(current_user: Dict[str, Any] = Depe
     network_eval = {}
     if os.path.exists(eval_file):
         try:
-            with open(eval_file, "r") as f:
+            with open(eval_file, "r", encoding="utf-8") as f:
                 raw_eval = json.load(f)
                 best_model = raw_eval.get("best_model_metrics", {})
                 if best_model:
                     network_eval = {
-                        "dataset": raw_eval.get("dataset", "Synthetic CICIDS2026 Benchmark"),
-                        "dataset_type": "synthetic_benchmark",
+                        "dataset": raw_eval.get("dataset", "CICIDS2017 (Cleaned / Unified Multi-Class Dataset)"),
+                        "dataset_type": raw_eval.get("dataset_type", "cleaned_unified_dataset"),
                         "sample_size": raw_eval.get("test_sample_size"),
+                        "total_dataset_samples": raw_eval.get("total_dataset_samples"),
+                        "attack_categories_count": raw_eval.get("attack_categories_count"),
                         "model_name": best_model.get("model_name"),
                         "accuracy": best_model.get("accuracy"),
                         "precision": best_model.get("precision"),
                         "recall": best_model.get("recall"),
                         "f1_score": best_model.get("f1_score"),
                         "false_positive_rate": best_model.get("false_positive_rate"),
-                        "false_negative_rate": best_model.get("false_negative_rate")
+                        "false_negative_rate": best_model.get("false_negative_rate"),
                     }
         except Exception:
             pass
 
     return {
         "network_security_evaluation": {
-            "source": "CICIDS2026 Benchmark Evaluation",
+            "source": "CICIDS2017 Unified Multi-Class Evaluation (75,000 Test Flows)",
             "evaluated": bool(network_eval),
             "metrics": network_eval
         },

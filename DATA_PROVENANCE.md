@@ -29,11 +29,11 @@ flowchart TD
         A5["Cryptographic Audit Logs"]
     end
 
-    subgraph B["Class B: Real Public ML Datasets"]
-        B1["UNB CICIDS2026 Benchmark"]
-        B2["6,000 Stratified Flow Records"]
-        B3["Offline Training & Benchmarking"]
-        B4["Artifacts: Scaler, RFE, Models"]
+    subgraph B["Class B: Cleaned/Unified ML Dataset"]
+        B1["CICIDS2017.csv (500k Flows)"]
+        B2["13 CICIDS2017 + 4 Extended-2026 Classes"]
+        B3["Stratified 70/15/15 Splits"]
+        B4["Artifacts: Imputer, Scaler, RFE, Models"]
     end
 
     subgraph C["Class C: Real-Time Telemetry"]
@@ -67,13 +67,12 @@ Stored permanently in the cloud PostgreSQL database. Contains only records creat
 
 ---
 
-### Class B: Real Public ML Datasets (CICIDS2026)
+### Class B: Cleaned / Unified Network Flow Dataset (`CICIDS2017.csv`)
 Used solely for training, validating, and testing machine learning classifiers in an offline research and benchmarking context:
 
-- **Source:** Canadian Institute for Cybersecurity, University of New Brunswick (UNB).
-- **Dataset Partition:** `cicids2026_sample.csv` (5.74 MB).
-- **Cryptographic Hash (SHA-256):** `05fdc1642d0c2bffb64c4ec80cb967f642b0d8c4d103edfe748c3c3de54a900b`.
-- **Composition:** 6,000 flow samples across 78 dimensions (60% BENIGN, 40% ATTACK across PortScan, DDoS, DoS Hulk, and Bot classes).
+- **Dataset File:** `data/raw/CICIDS2017/CICIDS2017.csv` (270.47 MB, 500,000 flows across 78 features + `Label`).
+- **Cryptographic Hash (SHA-256):** `0e1a2240c7ed8f41ee6afaafb5239031cc26db7c27f6c7412ece1e8b44312800`.
+- **Provenance Distinction:** Contains `BENIGN` (261,278) and 12 original CICIDS2017 attack categories alongside 4 extended 2026 threat categories (`DDoS-HTTP3-RapidReset-2026`, `DDoS-Adaptive-AI-2026`, `Infiltration-AI-StealthC2-2026`, `WebAttack-AI-PromptInjection-2026`), which are explicitly documented as extended labels rather than original 2017 UNB captures.
 - **Boundary Guarantee:** Data from this dataset is never mixed with application user tables and is never represented as production user traffic.
 
 ---

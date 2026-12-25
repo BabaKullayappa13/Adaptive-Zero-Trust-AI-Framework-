@@ -1,7 +1,7 @@
 """
 Machine Learning Model Training and Inference Pipeline for Adaptive Zero Trust AI Framework
-Manages Gradient Boosting classifier (trained on CICIDS2026) and Isolation Forest anomaly detector
-for continuous multi-factor behavioral and network risk scoring.
+Manages multi-class CICIDS2017 network threat classifier (Gradient Boosting / RF / SVM)
+and Isolation Forest behavioral anomaly detector for continuous multi-factor risk scoring.
 """
 
 import os
@@ -14,6 +14,13 @@ from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import precision_score, recall_score, f1_score, roc_auc_score
 import joblib
+
+EXTENDED_2026_LABELS = {
+    "DDoS-HTTP3-RapidReset-2026",
+    "DDoS-Adaptive-AI-2026",
+    "Infiltration-AI-StealthC2-2026",
+    "WebAttack-AI-PromptInjection-2026",
+}
 
 BEHAVIORAL_FEATURES = [
     "keystroke_speed",
@@ -29,7 +36,7 @@ BEHAVIORAL_FEATURES = [
 
 
 class MLModelTrainer:
-    """Manages Gradient Boosting (CICIDS2026) and Isolation Forest models for continuous authentication"""
+    """Manages multi-class CICIDS2017 network classifier and behavioral Isolation Forest model."""
 
     def __init__(self, model_dir: Optional[str] = None):
         if model_dir is None:
@@ -42,10 +49,12 @@ class MLModelTrainer:
         self.behavioral_model: Optional[IsolationForest] = None
         self.feature_names = BEHAVIORAL_FEATURES
 
-        # Network Threat Classification components (Gradient Boosting on CICIDS2026)
+        # Network Threat Classification components (17-class CICIDS2017)
         self.network_model: Optional[Any] = None
+        self.network_imputer: Optional[Any] = None
         self.network_scaler: Optional[Any] = None
         self.network_rfe: Optional[Any] = None
+        self.network_label_encoder: Optional[Any] = None
         self.network_features_meta: Optional[Dict[str, Any]] = None
 
         self.is_trained = False
@@ -57,23 +66,29 @@ class MLModelTrainer:
         self._load_or_train_behavioral_model()
 
     def _load_network_threat_model(self):
-        """Load trained Gradient Boosting classifier and transformers from CICIDS2026 pipeline"""
+        """Load trained 17-class CICIDS2017 classifier and preprocessing artifacts."""
         try:
             best_model_path = self.model_dir / "best_model.joblib"
+            imputer_path = self.model_dir / "imputer.joblib"
             scaler_path = self.model_dir / "scaler.joblib"
             rfe_path = self.model_dir / "rfe.joblib"
+            le_path = self.model_dir / "label_encoder.joblib"
             meta_path = self.model_dir / "selected_features.json"
 
             if best_model_path.exists() and scaler_path.exists() and rfe_path.exists():
                 self.network_model = joblib.load(best_model_path)
                 self.network_scaler = joblib.load(scaler_path)
                 self.network_rfe = joblib.load(rfe_path)
+                if imputer_path.exists():
+                    self.network_imputer = joblib.load(imputer_path)
+                if le_path.exists():
+                    self.network_label_encoder = joblib.load(le_path)
 
                 if meta_path.exists():
-                    with open(meta_path, "r") as f:
+                    with open(meta_path, "r", encoding="utf-8") as f:
                         self.network_features_meta = json.load(f)
 
-                print(f"[MLModelTrainer] Loaded trained Gradient Boosting classifier (CICIDS2026): {best_model_path.name}")
+                print(f"[MLModelTrainer] Loaded trained 17-class CICIDS2017 classifier: {best_model_path.name}")
         except Exception as e:
             print(f"[MLModelTrainer] Notice: Could not load network threat model: {e}")
 
@@ -232,7 +247,7 @@ class MLModelTrainer:
             }
 
     def predict_network_threat(self, flow_features: np.ndarray) -> Dict[str, Any]:
-        """Predict network threat using trained Gradient Boosting classifier on CICIDS2026"""
+        """Predict multi-class network threat category & risk score using trained CICIDS2017 classifier."""
         try:
             if self.network_model is None:
                 self._load_network_threat_model()
@@ -242,33 +257,66 @@ class MLModelTrainer:
                     "threat_detected": True,
                     "threat_probability": 0.85,
                     "risk_score": 85.0,
+                    "predicted_label": "UNKNOWN",
                     "model_status": "MODEL_UNAVAILABLE",
                     "model_used": "fail_secure_default"
                 }
 
-            if flow_features.ndim == 1:
-                flow_features = flow_features.reshape(1, -1)
+            arr = np.asarray(flow_features, dtype=np.float64)
+            if arr.ndim == 1:
+                arr = arr.reshape(1, -1)
 
-            # Pad or slice to 78 original features
             expected_feats = len(self.network_features_meta.get("original_features", [])) if self.network_features_meta else 78
-            if flow_features.shape[1] < expected_feats:
-                flow_features = np.pad(flow_features, ((0, 0), (0, expected_feats - flow_features.shape[1])), mode="constant")
-            elif flow_features.shape[1] > expected_feats:
-                flow_features = flow_features[:, :expected_feats]
+            if arr.shape[1] < expected_feats:
+                arr = np.pad(arr, ((0, 0), (0, expected_feats - arr.shape[1])), mode="constant")
+            elif arr.shape[1] > expected_feats:
+                arr = arr[:, :expected_feats]
 
-            # Transform through Scaler and RFE
-            flow_scaled = self.network_scaler.transform(flow_features)
+            arr = np.where(np.isinf(arr), np.nan, arr)
+            if self.network_imputer is not None:
+                arr = self.network_imputer.transform(arr)
+            else:
+                arr = np.nan_to_num(arr, nan=0.0)
+
+            flow_scaled = self.network_scaler.transform(arr)
             flow_rfe = self.network_rfe.transform(flow_scaled)
 
-            prediction = int(self.network_model.predict(flow_rfe)[0])
-            prob = float(self.network_model.predict_proba(flow_rfe)[0, 1])
+            pred_idx = int(self.network_model.predict(flow_rfe)[0])
+            probs = self.network_model.predict_proba(flow_rfe)[0]
 
-            risk_score = round(prob * 100.0, 1)
+            if self.network_label_encoder is not None:
+                classes = [str(c) for c in self.network_label_encoder.classes_]
+                predicted_label = str(self.network_label_encoder.inverse_transform([pred_idx])[0])
+                if "BENIGN" in classes:
+                    benign_idx = classes.index("BENIGN")
+                    attack_prob = float(max(0.0, min(1.0, 1.0 - probs[benign_idx])))
+                else:
+                    attack_prob = float(probs[pred_idx])
+                top_indices = np.argsort(probs)[::-1][:3]
+                top_predictions = [
+                    {"label": classes[int(i)], "probability": round(float(probs[int(i)]), 4)}
+                    for i in top_indices
+                ]
+            else:
+                predicted_label = "ATTACK" if pred_idx == 1 else "BENIGN"
+                attack_prob = float(probs[1]) if len(probs) > 1 else float(pred_idx)
+                top_predictions = [{"label": predicted_label, "probability": round(attack_prob, 4)}]
+
+            category_type = (
+                "BENIGN"
+                if predicted_label.upper() == "BENIGN"
+                else ("EXTENDED_2026" if predicted_label in EXTENDED_2026_LABELS else "ORIGINAL_CICIDS2017")
+            )
+
+            risk_score = round(attack_prob * 100.0, 1)
             return {
-                "threat_detected": bool(prediction == 1 or prob > 0.5),
-                "threat_probability": round(prob, 4),
+                "threat_detected": bool(predicted_label.upper() != "BENIGN" or attack_prob > 0.5),
+                "predicted_label": predicted_label,
+                "category_type": category_type,
+                "threat_probability": round(attack_prob, 4),
                 "risk_score": risk_score,
-                "model_used": "GradientBoosting (CICIDS2026)"
+                "top_predictions": top_predictions,
+                "model_used": "GradientBoosting (CICIDS2017)",
             }
         except Exception as e:
             print(f"[MLModelTrainer] Network threat prediction error (failing secure): {e}")
@@ -276,6 +324,7 @@ class MLModelTrainer:
                 "threat_detected": True,
                 "threat_probability": 0.85,
                 "risk_score": 85.0,
+                "predicted_label": "UNKNOWN",
                 "model_status": "MODEL_UNAVAILABLE",
                 "model_used": "fail_secure_default"
             }

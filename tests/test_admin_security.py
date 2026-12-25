@@ -338,8 +338,13 @@ async def test_ai_monitoring_overview_and_events():
         assert ov_res.status_code == 200
         ov = ov_res.json()
         assert ov["status"] == "operational"
-        assert "CICIDS2026" in ov["dataset_provenance"]
-        assert "XAI-IsolationForest-GBM" in ov["model_version"]
+        assert "CICIDS2017" in ov["dataset_provenance"]
+        assert ov["total_dataset_samples"] == 500000
+        assert ov["training_sample_count"] == 350000
+        assert ov["test_sample_count"] == 75000
+        assert ov["feature_count"] == 78
+        assert ov["attack_categories_count"] == 16
+        assert "XAI-IsolationForest-CICIDS2017" in ov["model_version"]
         assert "risk_distribution" in ov
 
         # 2. Events

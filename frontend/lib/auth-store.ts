@@ -85,6 +85,7 @@ interface AuthState {
 
   // Recovery & Factor Management
   forgotSecurePin: (email: string) => Promise<{ message: string }>
+  verifySecurePinOtp: (email: string, recoveryCode: string) => Promise<{ status: string; message: string }>
   resetSecurePin: (email: string, recoveryCode: string, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
   changeSecurePin: (currentPassword: string, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
   getMfaFactors: () => Promise<MfaFactorsResponse | null>
@@ -517,30 +518,97 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   forgotSecurePin: async (email: string) => {
-    const res = await fetch('/api/auth/forgot-secure-pin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim() })
-    })
-    const data = await readApiResponse<{ message: string; detail?: string }>(res)
-    if (!res.ok) throw new Error(data.detail || 'Failed to request recovery code')
-    return data
+    set({ isLoading: true, error: null })
+    try {
+      const token = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
+      const res = await fetch('/api/auth/forgot-secure-pin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ email: email.trim() })
+      })
+      const data = await readApiResponse<{ message: string; detail?: string }>(res)
+      if (!res.ok) throw new Error(data.detail || 'Failed to request recovery code')
+      return data
+    } catch (err: any) {
+      set({ error: err.message || 'Failed to request recovery code' })
+      throw err
+    } finally {
+      set({ isLoading: false })
+    }
+  },
+
+  verifySecurePinOtp: async (email: string, recoveryCode: string) => {
+    set({ isLoading: true, error: null })
+    try {
+      const res = await fetch('/api/auth/verify-secure-pin-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim(),
+          recovery_code: recoveryCode.trim()
+        })
+      })
+      const data = await readApiResponse<{ status: string; message: string; detail?: string }>(res)
+      if (!res.ok) throw new Error(data.detail || 'Secure PIN Reset OTP verification failed')
+      return data
+    } catch (err: any) {
+      set({ error: err.message || 'Secure PIN Reset OTP verification failed' })
+      throw err
+    } finally {
+      set({ isLoading: false })
+    }
   },
 
   resetSecurePin: async (email: string, recoveryCode: string, newSecretPin: string, confirmNewSecretPin: string) => {
-    const res = await fetch('/api/auth/reset-secure-pin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: email.trim(),
-        recovery_code: recoveryCode.trim(),
-        new_secret_pin: newSecretPin.trim(),
-        confirm_new_secret_pin: confirmNewSecretPin.trim()
+    set({ isLoading: true, error: null })
+    try {
+      const res = await fetch('/api/auth/reset-secure-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim(),
+          recovery_code: recoveryCode.trim(),
+          new_secret_pin: newSecretPin.trim(),
+          confirm_new_secret_pin: confirmNewSecretPin.trim()
+        })
       })
-    })
-    const data = await readApiResponse<Record<string, any>>(res)
-    if (!res.ok) throw new Error(data.detail || 'PIN reset failed')
-    return data
+      const data = await readApiResponse<Record<string, any>>(res)
+      if (!res.ok) throw new Error(data.detail || 'PIN reset failed')
+
+      // Backend revokes all active sessions upon PIN reset; clear local session state
+      // immediately so background heartbeats do not trigger a false Session Expired overlay on /auth/login.
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(TOKEN_KEY)
+        localStorage.removeItem(REFRESH_KEY)
+        localStorage.removeItem(USER_KEY)
+        localStorage.removeItem(SESSION_KEY)
+        sessionStorage.removeItem('azt_challenge_token')
+        sessionStorage.removeItem('azt_pin_setup_token')
+        sessionStorage.removeItem('azt_pin_setup_expires_at')
+        sessionStorage.removeItem('azt_pin_setup_email')
+        const secureAttr = window.location.protocol === 'https:' ? '; Secure' : ''
+        document.cookie = `access_token=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secureAttr}`
+      }
+      set({
+        user: null,
+        accessToken: null,
+        sessionId: null,
+        challengeToken: null,
+        isInitialized: true,
+        error: null,
+      })
+
+      return data
+    } catch (err: any) {
+      set({ error: err.message || 'PIN reset failed' })
+      throw err
+    } finally {
+      set({ isLoading: false })
+    }
   },
 
   changeSecurePin: async (currentPassword: string, newSecretPin: string, confirmNewSecretPin: string) => {
@@ -577,7 +645,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async () => {
-    const token = get().accessToken
+    const token = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
     if (token) {
       try {
         await fetch('/api/auth/logout', {
@@ -651,6 +719,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           isInitialized: true
         })
         localStorage.setItem(USER_KEY, JSON.stringify(freshUser))
+        return
+      }
+
+      if (res.status === 423) {
+        // Session is locked due to inactivity: retain cached profile/token so Session Lock recovery modal can unlock & resume
+        if (parsedUser) {
+          set({
+            user: parsedUser,
+            accessToken: token,
+            sessionId: rawSession ? parseInt(rawSession, 10) : 1,
+            isInitialized: true
+          })
+        }
+        window.dispatchEvent(new CustomEvent('azt:session-locked'))
         return
       }
 

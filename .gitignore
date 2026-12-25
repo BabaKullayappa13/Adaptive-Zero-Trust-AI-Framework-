@@ -48,5 +48,20 @@ Thumbs.db
 *.sqlite
 *.sqlite3
 
-# Large model binaries / checkpoints (if regenerated on startup)
+# Large model binaries / checkpoints (>100MB exceeds GitHub limit; regenerate locally with ml_base_paper_models.py)
 models/*.joblib
+backend/models/model_rf.joblib
+
+# Large raw/split dataset CSVs (>100MB exceeds GitHub limit)
+data/raw/**/*.csv
+data/train/*.csv
+data/validation/*.csv
+data/test/*.csv
+
+# E2E runtime logs, screenshots, and generated HTML/JSON reports
+testing/evidence/
+testing/reports/
+playwright-report/
+test-results/
+.postman/
+postman/

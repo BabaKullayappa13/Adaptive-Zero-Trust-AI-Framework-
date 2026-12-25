@@ -47,6 +47,10 @@ PGPASSWORD=password
 PGDATABASE=neon
 SECRET_KEY=[generate: openssl rand -base64 32]
 BETTER_AUTH_SECRET=[generate: openssl rand -base64 32]
+
+# Purpose-Specific Transactional Email for Secure PIN Reset (Resend preferred, or SMTP)
+RESEND_API_KEY=re_xxxxxxxxxxxxxxxxxxxxxxxxx
+SECURE_PIN_RESET_FROM_EMAIL=security@your-verified-domain.com
 ```
 
 3. **Add for all environments:** Development, Preview, Production

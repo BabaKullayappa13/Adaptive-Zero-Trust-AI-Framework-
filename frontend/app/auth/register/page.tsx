@@ -1,8 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowRight, CheckCircle2, Lock, Mail, RefreshCw, ShieldAlert, ShieldCheck, User } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Lock, Mail, RefreshCw, ShieldAlert, ShieldCheck, User, XCircle } from 'lucide-react'
 import { useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
@@ -14,8 +14,37 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [localError, setLocalError] = useState('')
   const [localSuccess, setLocalSuccess] = useState('')
+
+  const passwordRules = useMemo(() => {
+    const hasUpper = /[A-Z]/.test(password)
+    const hasLower = /[a-z]/.test(password)
+    const hasDigit = /[0-9]/.test(password)
+    const hasSpecial = /[^A-Za-z0-9\s]/.test(password)
+    const hasMinLen = password.length >= 8
+    return [
+      { id: 'upper', label: 'At least one uppercase letter (A–Z)', met: hasUpper },
+      { id: 'lower', label: 'At least one lowercase letter (a–z)', met: hasLower },
+      { id: 'digit', label: 'At least one number (0–9)', met: hasDigit },
+      { id: 'special', label: 'At least one special character (@, #, $, %, &, !, *)', met: hasSpecial },
+      { id: 'length', label: 'Minimum 8 characters in length', met: hasMinLen },
+    ]
+  }, [password])
+
+  const metCount = useMemo(() => passwordRules.filter((r) => r.met).length, [passwordRules])
+  const allRulesMet = metCount === passwordRules.length
+  const passwordsMatch = Boolean(password) && password === confirmPassword
+
+  const strengthInfo = useMemo(() => {
+    if (!password) return { label: 'None', color: 'text-slate-500', bar: 'bg-slate-700', width: 'w-0' }
+    if (allRulesMet && password.length >= 12) return { label: 'Strong', color: 'text-emerald-400', bar: 'bg-emerald-400', width: 'w-full' }
+    if (allRulesMet) return { label: 'Strong', color: 'text-emerald-400', bar: 'bg-emerald-400', width: 'w-5/6' }
+    if (metCount >= 3) return { label: 'Medium', color: 'text-amber-300', bar: 'bg-amber-400', width: 'w-3/5' }
+    return { label: 'Weak', color: 'text-rose-400', bar: 'bg-rose-500', width: 'w-1/4' }
+  }, [password, allRulesMet, metCount])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -27,18 +56,19 @@ export default function RegisterPage() {
       return
     }
 
+    if (!allRulesMet) {
+      const missing = passwordRules.filter((r) => !r.met).map((r) => r.label)
+      setLocalError(`Password requirements not met: ${missing.join(', ')}.`)
+      return
+    }
+
     if (password !== confirmPassword) {
       setLocalError('Passwords do not match.')
       return
     }
 
-    if (password.length < 8) {
-      setLocalError('Password must be at least 8 characters.')
-      return
-    }
-
     try {
-      const data = await register(email.trim(), password, name.trim() || 'Security Operator')
+      await register(email.trim(), password, name.trim() || 'Security Operator')
       setLocalSuccess('Account created successfully! Redirecting to email verification...')
       setTimeout(() => {
         router.push('/verify-email?email=' + encodeURIComponent(email.trim()))
@@ -158,42 +188,96 @@ export default function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
-                  Account Password (min 8 chars)
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    Account Password
+                  </label>
+                  {password && (
+                    <span className={`text-[11px] font-semibold ${strengthInfo.color}`}>
+                      Strength: {strengthInfo.label}
+                    </span>
+                  )}
+                </div>
                 <div className="relative mt-1">
                   <Lock className="absolute left-3.5 top-3 size-4 text-slate-500" />
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••••••"
                     required
-                    className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
+                    className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-10 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                   />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-2.5 rounded p-0.5 text-slate-400 hover:text-cyan-300"
+                  >
+                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
+
+                {/* Strength meter + real-time checklist */}
+                <div className="mt-2.5 space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div className={`h-full transition-all duration-200 ${strengthInfo.bar} ${strengthInfo.width}`} />
+                  </div>
+                  <ul className="space-y-1">
+                    {passwordRules.map((rule) => (
+                      <li
+                        key={rule.id}
+                        className={`flex items-center gap-2 text-[11px] transition-colors ${
+                          rule.met ? 'text-emerald-300' : 'text-slate-400'
+                        }`}
+                      >
+                        {rule.met ? (
+                          <CheckCircle2 className="size-3.5 shrink-0 text-emerald-400" />
+                        ) : (
+                          <XCircle className="size-3.5 shrink-0 text-slate-500" />
+                        )}
+                        <span>{rule.label}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
-                  Confirm Password
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    Confirm Password
+                  </label>
+                  {confirmPassword && (
+                    <span className={`text-[11px] font-semibold ${passwordsMatch ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {passwordsMatch ? 'Passwords match' : 'Passwords do not match'}
+                    </span>
+                  )}
+                </div>
                 <div className="relative mt-1">
                   <Lock className="absolute left-3.5 top-3 size-4 text-slate-500" />
                   <input
-                    type="password"
+                    type={showConfirmPassword ? 'text' : 'password'}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••••••"
                     required
-                    className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
+                    className="w-full rounded-xl border border-white/10 bg-slate-800/80 pl-10 pr-10 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
                   />
+                  <button
+                    type="button"
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    className="absolute right-3 top-2.5 rounded p-0.5 text-slate-400 hover:text-cyan-300"
+                  >
+                    {showConfirmPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
                 </div>
               </div>
 
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isLoading || !allRulesMet || !passwordsMatch || !email.trim()}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isLoading ? (

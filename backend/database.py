@@ -527,6 +527,10 @@ class DatabaseManager:
                         email VARCHAR(320) NOT NULL,
                         token_hash TEXT NOT NULL,
                         recovery_code VARCHAR(10),
+                        purpose VARCHAR(64) NOT NULL DEFAULT 'SECURE_PIN_RESET',
+                        otp_hash TEXT,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        verified_at TIMESTAMPTZ,
                         expires_at TIMESTAMPTZ NOT NULL,
                         used_at TIMESTAMPTZ,
                         created_at TIMESTAMPTZ DEFAULT NOW()
@@ -972,6 +976,10 @@ class DatabaseManager:
                         email TEXT NOT NULL,
                         token_hash TEXT NOT NULL,
                         recovery_code TEXT,
+                        purpose TEXT NOT NULL DEFAULT 'SECURE_PIN_RESET',
+                        otp_hash TEXT,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        verified_at TEXT,
                         expires_at TEXT NOT NULL,
                         used_at TEXT,
                         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -1018,6 +1026,9 @@ class DatabaseManager:
                         timezone TEXT,
                         is_trusted INTEGER DEFAULT 0,
                         trust_score REAL DEFAULT 50,
+                        platform TEXT DEFAULT 'Desktop Client',
+                        browser TEXT DEFAULT 'Browser Session',
+                        last_used TEXT,
                         last_seen TEXT,
                         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                         updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -1137,6 +1148,13 @@ class DatabaseManager:
                         policy_type TEXT,
                         priority INTEGER DEFAULT 10,
                         enabled INTEGER DEFAULT 1,
+                        is_active INTEGER DEFAULT 1,
+                        min_trust_score REAL DEFAULT 60.0,
+                        max_risk_score REAL DEFAULT 40.0,
+                        version TEXT DEFAULT 'v1.0.0',
+                        status TEXT DEFAULT 'active',
+                        effective_date TEXT,
+                        updated_at TEXT,
                         created_by TEXT,
                         created_at TEXT DEFAULT CURRENT_TIMESTAMP
                     );
@@ -1514,7 +1532,11 @@ class DatabaseManager:
                     "ALTER TABLE trust_policies ADD COLUMN IF NOT EXISTS version VARCHAR(50) DEFAULT 'v1.0.0'",
                     "ALTER TABLE trust_policies ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'active'",
                     "ALTER TABLE trust_policies ADD COLUMN IF NOT EXISTS effective_date TIMESTAMPTZ DEFAULT NOW()",
-                    "ALTER TABLE trust_policies ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()"
+                    "ALTER TABLE trust_policies ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS purpose VARCHAR(64) NOT NULL DEFAULT 'SECURE_PIN_RESET'",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS otp_hash TEXT",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ"
                 ]
                 for stmt in migration_statements:
                     try:
@@ -1560,7 +1582,17 @@ class DatabaseManager:
                     "ALTER TABLE federated_models ADD COLUMN round_number INTEGER",
                     "ALTER TABLE federated_models ADD COLUMN model_version TEXT",
                     "ALTER TABLE federated_models ADD COLUMN participating_clients INTEGER",
-                    "ALTER TABLE federated_models ADD COLUMN model_type TEXT DEFAULT 'fedavg'"
+                    "ALTER TABLE federated_models ADD COLUMN model_type TEXT DEFAULT 'fedavg'",
+                    "ALTER TABLE user_devices ADD COLUMN platform TEXT DEFAULT 'Desktop Client'",
+                    "ALTER TABLE user_devices ADD COLUMN browser TEXT DEFAULT 'Browser Session'",
+                    "ALTER TABLE user_devices ADD COLUMN last_used TEXT",
+                    "ALTER TABLE trust_policies ADD COLUMN is_active INTEGER DEFAULT 1",
+                    "ALTER TABLE trust_policies ADD COLUMN min_trust_score REAL DEFAULT 60.0",
+                    "ALTER TABLE trust_policies ADD COLUMN max_risk_score REAL DEFAULT 40.0",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN purpose TEXT NOT NULL DEFAULT 'SECURE_PIN_RESET'",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN otp_hash TEXT",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN verified_at TEXT"
                 ]
                 for stmt in sqlite_migrations:
                     try:
