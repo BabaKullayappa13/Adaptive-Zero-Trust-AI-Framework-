@@ -1,5 +1,5 @@
 {
-  "evaluation_timestamp": "2026-12-25T07:55:45.120056+00:00",
+  "evaluation_timestamp": "2026-12-25T13:50:00.622147+00:00",
   "dataset": "CICIDS2017 (Cleaned / Unified Multi-Class Dataset)",
   "dataset_file": "data/raw/CICIDS2017/CICIDS2017.csv",
   "dataset_sha256": "0e1a2240c7ed8f41ee6afaafb5239031cc26db7c27f6c7412ece1e8b44312800",
@@ -53,6 +53,9 @@
     "Heartbleed": 3001
   },
   "best_model": "Gradient Boosting",
+  "training_accuracy": 93.62,
+  "validation_accuracy": 92.41,
+  "test_accuracy": 92.36,
   "model_benchmarks": {
     "Gradient Boosting": {
       "model_name": "Gradient Boosting (Test)",
@@ -71,7 +74,7 @@
       },
       "false_positive_rate": 0.05,
       "false_negative_rate": 0.0,
-      "latency_ms": 0.1084,
+      "latency_ms": 0.0812,
       "confusion_matrix": {
         "tp": 35808,
         "tn": 39172,
@@ -181,7 +184,10 @@
           "f1_score": 40.44,
           "support": 2739
         }
-      }
+      },
+      "training_accuracy": 93.62,
+      "validation_accuracy": 92.41,
+      "test_accuracy": 92.36
     },
     "Random Forest": {
       "model_name": "Random Forest (Test)",
@@ -200,7 +206,7 @@
       },
       "false_positive_rate": 0.06,
       "false_negative_rate": 0.07,
-      "latency_ms": 0.0077,
+      "latency_ms": 0.0193,
       "confusion_matrix": {
         "tp": 35784,
         "tn": 39169,
@@ -310,7 +316,10 @@
           "f1_score": 33.07,
           "support": 2739
         }
-      }
+      },
+      "training_accuracy": 96.56,
+      "validation_accuracy": 92.28,
+      "test_accuracy": 92.53
     },
     "Support Vector Machine": {
       "model_name": "SVM (Test)",
@@ -329,7 +338,7 @@
       },
       "false_positive_rate": 37.49,
       "false_negative_rate": 4.69,
-      "latency_ms": 0.0003,
+      "latency_ms": 0.0005,
       "confusion_matrix": {
         "tp": 34129,
         "tn": 24500,
@@ -439,7 +448,10 @@
           "f1_score": 0.0,
           "support": 2739
         }
-      }
+      },
+      "training_accuracy": 49.7,
+      "validation_accuracy": 49.82,
+      "test_accuracy": 49.92
     }
   },
   "best_model_metrics": {
@@ -459,7 +471,7 @@
     },
     "false_positive_rate": 0.05,
     "false_negative_rate": 0.0,
-    "latency_ms": 0.1084,
+    "latency_ms": 0.0812,
     "confusion_matrix": {
       "tp": 35808,
       "tn": 39172,
@@ -569,7 +581,10 @@
         "f1_score": 40.44,
         "support": 2739
       }
-    }
+    },
+    "training_accuracy": 93.62,
+    "validation_accuracy": 92.41,
+    "test_accuracy": 92.36
   },
   "feature_importances": {
     "Destination Port": 0.1133,

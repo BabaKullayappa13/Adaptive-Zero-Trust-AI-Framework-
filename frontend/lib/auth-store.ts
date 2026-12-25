@@ -85,8 +85,8 @@ interface AuthState {
 
   // Recovery & Factor Management
   forgotSecurePin: (email: string) => Promise<{ message: string }>
-  verifySecurePinOtp: (email: string, recoveryCode: string) => Promise<{ status: string; message: string }>
-  resetSecurePin: (email: string, recoveryCode: string, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
+  verifySecurePinOtp: (email: string, otp: string) => Promise<{ status: string; verified?: boolean; message: string; email?: string }>
+  resetSecurePin: (email: string | undefined, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
   changeSecurePin: (currentPassword: string, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
   getMfaFactors: () => Promise<MfaFactorsResponse | null>
 
@@ -541,43 +541,55 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  verifySecurePinOtp: async (email: string, recoveryCode: string) => {
+  verifySecurePinOtp: async (email: string, otp: string) => {
     set({ isLoading: true, error: null })
     try {
+      const token = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
       const res = await fetch('/api/auth/verify-secure-pin-otp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           email: email.trim(),
-          recovery_code: recoveryCode.trim()
+          otp: otp.trim(),
+          recovery_code: otp.trim()
         })
       })
-      const data = await readApiResponse<{ status: string; message: string; detail?: string }>(res)
-      if (!res.ok) throw new Error(data.detail || 'Secure PIN Reset OTP verification failed')
+      const data = await readApiResponse<{ status: string; verified?: boolean; message: string; email?: string; detail?: string }>(res)
+      if (!res.ok) throw new Error(data.detail || 'Invalid verification code. Please try again.')
       return data
     } catch (err: any) {
-      set({ error: err.message || 'Secure PIN Reset OTP verification failed' })
+      set({ error: err.message || 'Invalid verification code. Please try again.' })
       throw err
     } finally {
       set({ isLoading: false })
     }
   },
 
-  resetSecurePin: async (email: string, recoveryCode: string, newSecretPin: string, confirmNewSecretPin: string) => {
+  resetSecurePin: async (email: string | undefined, newSecretPin: string, confirmNewSecretPin: string) => {
     set({ isLoading: true, error: null })
     try {
+      const token = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
       const res = await fetch('/api/auth/reset-secure-pin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
-          email: email.trim(),
-          recovery_code: recoveryCode.trim(),
+          email: email?.trim() || undefined,
           new_secret_pin: newSecretPin.trim(),
           confirm_new_secret_pin: confirmNewSecretPin.trim()
         })
       })
       const data = await readApiResponse<Record<string, any>>(res)
-      if (!res.ok) throw new Error(data.detail || 'PIN reset failed')
+      if (!res.ok) throw new Error(data.detail || 'Authentication failed. Please verify your identity again.')
 
       // Backend revokes all active sessions upon PIN reset; clear local session state
       // immediately so background heartbeats do not trigger a false Session Expired overlay on /auth/login.

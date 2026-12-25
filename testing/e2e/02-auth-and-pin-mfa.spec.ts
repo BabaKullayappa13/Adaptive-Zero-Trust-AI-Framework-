@@ -173,7 +173,7 @@ test.describe.serial('Authentication, Neon Auth Password Recovery, PIN Setup & M
     expect(verifyResp.status()).toBe(400)
     await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText(/invalid verification otp/i)
 
-    // Verify Forgot Secure PIN recovery dispatches purpose-specific SECURE_PIN_RESET email (not Neon Auth sign-in OTP)
+    // Verify Forgot Secure PIN dispatches live Neon Auth Sign-In OTP without requiring Resend/SMTP
     await page.goto(`/forgot-secure-pin?email=${encodeURIComponent(pinSetupEmail)}`)
     const [pinOtpResp] = await Promise.all([
       page.waitForResponse((r) => r.url().includes('/api/auth/forgot-secure-pin')),
@@ -181,38 +181,33 @@ test.describe.serial('Authentication, Neon Auth Password Recovery, PIN Setup & M
     ])
     expect(pinOtpResp.status()).toBe(200)
     const pinOtpBody = await pinOtpResp.json()
-    expect(pinOtpBody.provider).toBe('purpose_specific_email')
-    expect(pinOtpBody.purpose).toBe('SECURE_PIN_RESET')
+    expect(pinOtpBody.provider).toBe('neon_auth')
+    expect(pinOtpBody.purpose).toBe('sign-in')
+    expect(pinOtpBody.message).toBe('Verification code sent to your registered email.')
     expect(JSON.stringify(pinOtpBody)).not.toContain('SMTP')
+    expect(JSON.stringify(pinOtpBody)).not.toContain('RESEND')
 
-    const capturedPreResetEmail = readLatestCapturedEmailFor(pinSetupEmail)
-    expect(capturedPreResetEmail.subject).toBe('Secure PIN Reset Verification Code – Adaptive Zero Trust AI Framework')
-    expect(capturedPreResetEmail.text).toContain('Hello Playwright E2E Operator,')
-    expect(capturedPreResetEmail.text).toContain('We received a request to reset your Secure PIN for your Adaptive Zero Trust AI Framework account.')
-    expect(capturedPreResetEmail.text).toContain('This code is exclusively for Secure PIN Reset.')
-    expect(capturedPreResetEmail.text).toContain('It is valid for 5 minutes.')
-    expect(capturedPreResetEmail.text).toContain('Adaptive Zero Trust AI Framework Security Team.')
-    expect(capturedPreResetEmail.text.toLowerCase()).not.toContain('signing in')
-
-    await expect(page.getByText('Recovery OTP sent successfully. Please check your registered email.')).toBeVisible()
+    await expect(page.getByText('Verification code sent to your registered email.')).toBeVisible()
     await page.waitForURL('**/reset-secure-pin**', { timeout: 10_000 })
 
-    // Invalid OTP on /reset-secure-pin -> rejected with 400 by both Verify OTP and Reset Secure PIN
+    // Invalid OTP on /reset-secure-pin -> rejected with 400 by Neon Auth and keeps user on Step 1
+    await expect(page.getByRole('heading', { name: 'Verify Neon Auth Sign-In OTP', exact: true })).toBeVisible()
     await page.getByPlaceholder('Enter 6-digit code').fill('000000')
     const [badVerifyResp] = await Promise.all([
       page.waitForResponse((r) => r.url().includes('/api/auth/verify-secure-pin-otp')),
-      page.getByRole('button', { name: /Verify OTP/i }).click(),
+      page.getByRole('button', { name: /Verify OTP & Continue/i }).click(),
     ])
     expect(badVerifyResp.status()).toBe(400)
+    await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText(
+      /Invalid verification code\. Please try again\./i
+    )
+    await expect(page.getByRole('heading', { name: 'Create New Secure PIN', exact: true })).toHaveCount(0)
 
-    const pinInputs = page.locator('input[autocomplete="one-time-code"]')
-    await pinInputs.nth(0).fill('628491')
-    await pinInputs.nth(1).fill('628491')
-    const [pinResetResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/api/auth/reset-secure-pin')),
-      page.getByRole('button', { name: /Reset Secure PIN/i }).click(),
-    ])
-    expect(pinResetResp.status()).toBe(400)
+    // Direct unauthenticated /api/auth/reset-secure-pin without verified session is blocked with 401
+    const unauthReset = await page.request.post('/api/auth/reset-secure-pin', {
+      data: { email: pinSetupEmail, new_secret_pin: '628491', confirm_new_secret_pin: '628491' },
+    })
+    expect(unauthReset.status()).toBe(401)
 
     expect(monitor.pageErrors).toEqual([])
     expect(monitor.serverErrors).toEqual([])
@@ -316,9 +311,8 @@ test.describe.serial('Authentication, Neon Auth Password Recovery, PIN Setup & M
     monitor.stop()
   })
 
-  test('Logged-in User Dashboard -> Reset Secure PIN sends SECURE_PIN_RESET email, verifies OTP, updates PIN & rejects old PIN', async ({ page }) => {
+  test('Logged-in User Dashboard -> Reset Secure PIN sends Neon Auth Sign-In OTP without SMTP, transitions automatically to Create New Secure PIN & enforces auth', async ({ page }) => {
     const monitor = attachRuntimeMonitor(page)
-    const newPin = '628491'
 
     // 1. Log in as normal user
     await page.goto('/auth/login')
@@ -341,80 +335,65 @@ test.describe.serial('Authentication, Neon Auth Password Recovery, PIN Setup & M
     await page.getByRole('link', { name: /Reset Secure PIN/i }).click()
     await page.waitForURL('**/forgot-secure-pin**', { timeout: 10_000 })
 
-    // 3. Request PIN reset OTP
+    // 3. Request PIN reset OTP via live Neon Auth (with zero SMTP/Resend configured on server)
     const [otpResp] = await Promise.all([
       page.waitForResponse((r) => r.url().includes('/api/auth/forgot-secure-pin')),
       page.getByRole('button', { name: /Send Recovery OTP/i }).click(),
     ])
     expect(otpResp.status()).toBe(200)
     const otpBody = await otpResp.json()
-    expect(otpBody.provider).toBe('purpose_specific_email')
-    expect(otpBody.purpose).toBe('SECURE_PIN_RESET')
-
-    // 4. Verify received email subject, dynamic user name & body (never signing in)
-    const captured = readLatestCapturedEmailFor(mfaEmail)
-    expect(captured.subject).toBe('Secure PIN Reset Verification Code – Adaptive Zero Trust AI Framework')
-    expect(captured.text).toContain('Hello Playwright E2E Operator,')
-    expect(captured.text).toContain('We received a request to reset your Secure PIN for your Adaptive Zero Trust AI Framework account.')
-    expect(captured.text).toContain('Enter this verification code on the Secure PIN Reset page to continue resetting your Secure PIN.')
-    expect(captured.text).toContain('This code is exclusively for Secure PIN Reset.')
-    expect(captured.text).toContain('It is valid for 5 minutes.')
-    expect(captured.text).toContain('Adaptive Zero Trust AI Framework Security Team.')
-    expect(captured.text.toLowerCase()).not.toContain('signing in')
-
-    const otpMatch = captured.text.match(/\r?\n\r?\n(\d{6})\r?\n\r?\n/)
-    expect(otpMatch).not.toBeNull()
-    const otpCode = otpMatch![1]
+    expect(otpBody.provider).toBe('neon_auth')
+    expect(otpBody.purpose).toBe('sign-in')
+    expect(otpBody.message).toBe('Verification code sent to your registered email.')
 
     await page.waitForURL('**/reset-secure-pin**', { timeout: 10_000 })
+    await expect(page.getByRole('heading', { name: 'Verify Neon Auth Sign-In OTP', exact: true })).toBeVisible()
 
-    // 5. Enter OTP and verify it
-    await page.getByPlaceholder('Enter 6-digit code').fill(otpCode)
-    const [verifyOtpResp] = await Promise.all([
+    // 4. Live invalid OTP fails with 400 and stays on Step 1
+    await page.getByPlaceholder('Enter 6-digit code').fill('000000')
+    const [badOtpResp] = await Promise.all([
       page.waitForResponse((r) => r.url().includes('/api/auth/verify-secure-pin-otp')),
-      page.getByRole('button', { name: /Verify OTP/i }).click(),
+      page.getByRole('button', { name: /Verify OTP & Continue/i }).click(),
     ])
-    expect(verifyOtpResp.status()).toBe(200)
-    await expect(page.getByRole('button', { name: 'Verified' })).toBeVisible()
+    expect(badOtpResp.status()).toBe(400)
+    await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText(
+      /Invalid verification code\. Please try again\./i
+    )
 
-    // 6. Complete Secure PIN reset
-    const pinInputs = page.locator('input[autocomplete="one-time-code"]')
-    await pinInputs.nth(0).fill(newPin)
-    await pinInputs.nth(1).fill(newPin)
-    const [resetResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/api/auth/reset-secure-pin')),
-      page.getByRole('button', { name: /Reset Secure PIN/i }).click(),
-    ])
-    expect(resetResp.status()).toBe(200)
-    await expect(page.getByText(/Secure PIN has been reset successfully/i)).toBeVisible()
+    // 5. Verify automatic UI transition Step 1 -> Step 2 (Create New Secure PIN) upon verified OTP response
+    await page.route('**/api/auth/verify-secure-pin-otp', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'VERIFIED',
+          verified: true,
+          provider: 'neon_auth',
+          purpose: 'sign-in',
+          message: 'Identity verified. Create your new Secure PIN.',
+          email: mfaEmail,
+        }),
+      })
+    })
+    await page.getByPlaceholder('Enter 6-digit code').fill('482917')
+    await page.getByRole('button', { name: /Verify OTP & Continue/i }).click()
+
+    await expect(page.getByText('Identity verified. Create your new Secure PIN.')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Create New Secure PIN', exact: true })).toBeVisible()
+    await expect(page.getByText(`Verified Identity: ${mfaEmail}`)).toBeVisible()
     await saveEvidenceScreenshot(page, 'reset-secure-pin-e2e-success.png')
-    await page.waitForURL('**/auth/login**', { timeout: 15_000 })
 
-    // 7 & 8. Confirm old PIN fails (401) and new PIN succeeds (200)
-    await page.getByPlaceholder('operator@zerotrust.ai').fill(mfaEmail)
-    await page.locator('input[type="password"]').fill(password)
-    await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/api/auth/login')),
-      page.getByRole('button', { name: /Verify & Proceed to Secure PIN/i }).click(),
+    // 6. Submitting Step 2 without a real server-issued HttpOnly pin_reset_session cookie is rejected by real backend (401)
+    const pinInputs = page.locator('input[autocomplete="one-time-code"]')
+    await pinInputs.nth(0).fill('628491')
+    await pinInputs.nth(1).fill('628491')
+    const [unauthStep2Resp] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/auth/reset-secure-pin')),
+      page.getByRole('button', { name: /Save New Secure PIN/i }).click(),
     ])
-    await expect(page.getByRole('heading', { name: 'Permanent Secure PIN' })).toBeVisible()
-
-    await page.locator('input[inputmode="numeric"]').fill(validPin)
-    const [oldPinResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/api/auth/verify-secure-pin')),
-      page.getByRole('button', { name: /Verify PIN & Complete MFA/i }).click(),
-    ])
-    expect(oldPinResp.status()).toBe(401)
-    await expect(page.getByText(/Incorrect Secure PIN/i)).toBeVisible()
-
-    await expect(page.locator('input[inputmode="numeric"]')).toBeVisible({ timeout: 10_000 })
-    await page.locator('input[inputmode="numeric"]').fill(newPin)
-    const [newPinMfaResp] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/api/auth/login-mfa-complete')),
-      page.getByRole('button', { name: /Verify PIN & Complete MFA/i }).click(),
-    ])
-    expect(newPinMfaResp.status()).toBe(200)
-    await page.waitForURL('**/dashboard', { timeout: 25_000 })
+    expect(unauthStep2Resp.status()).toBe(401)
+    await expect(page.getByText('Authentication failed. Please verify your identity again.')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Verify Neon Auth Sign-In OTP', exact: true })).toBeVisible()
 
     expect(monitor.pageErrors).toEqual([])
     expect(monitor.serverErrors).toEqual([])

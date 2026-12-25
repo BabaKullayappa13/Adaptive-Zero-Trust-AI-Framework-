@@ -70,7 +70,7 @@ test.describe.serial('User Dashboard Modules, Continuous Auth, RBAC & Logout', (
     // 2. User Audit Activities (/dashboard/audit) — verifies user-only isolation, collapsed-by-default View/Hide toggle, & English explanations
     await page.getByRole('link', { name: 'User Audit Activities' }).click()
     await expect(page).toHaveURL(/\/dashboard\/audit/)
-    await expect(page.getByRole('heading', { name: 'User Audit Activities' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'User Audit Activities', exact: true })).toBeVisible()
     await expect(page.getByText('SECURE_PIN_CONFIGURED')).toBeVisible()
     await expect(page.getByText('ADMIN_INTERNAL_MARKER')).toHaveCount(0)
     await expect(page.getByText(/Activity Explanation & Details/i)).toHaveCount(0)

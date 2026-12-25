@@ -36,13 +36,13 @@ function ForgotSecurePinContent() {
 
     setSubmitting(true)
     try {
-      await forgotSecurePin(email.trim())
-      setLocalSuccess('Recovery OTP sent successfully. Please check your registered email.')
+      const res = await forgotSecurePin(email.trim())
+      setLocalSuccess(res?.message || 'Verification code sent to your registered email.')
       setTimeout(() => {
         router.push(`/reset-secure-pin?email=${encodeURIComponent(email.trim())}`)
-      }, 1500)
+      }, 900)
     } catch (err: any) {
-      setLocalError(err.message || 'Failed to request Secure PIN recovery code.')
+      setLocalError(err.message || 'Failed to send verification code.')
     } finally {
       setSubmitting(false)
     }
@@ -71,7 +71,7 @@ function ForgotSecurePinContent() {
 
           <div className="mt-8 flex items-center gap-3 rounded-2xl border border-cyan-400/20 bg-cyan-950/20 p-4 text-xs text-cyan-200">
             <Mail className="size-5 shrink-0 text-cyan-400" />
-            <span>Enter your registered email address to receive a dedicated Secure PIN Reset verification code.</span>
+            <span>Enter your registered email address to receive a Neon Auth Sign-In OTP verification code.</span>
           </div>
         </div>
 
@@ -95,7 +95,7 @@ function ForgotSecurePinContent() {
               </div>
               <h2 className="text-xl font-bold text-slate-100">Reset Secure PIN</h2>
               <p className="mt-1 text-xs text-slate-400">
-                Request a 6-digit Secure PIN Reset verification code to set a new 6-digit PIN
+                Verify your identity with a Neon Auth Sign-In OTP to set a new 6-digit Secure PIN
               </p>
             </div>
 

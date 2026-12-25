@@ -415,8 +415,8 @@ class DatabaseManager:
                 
                 if raw_conn:
                     try:
-                        # Validate live connection (handles Neon serverless scale-to-zero)
-                        await raw_conn.execute("SELECT 1")
+                        # Validate live connection quickly (handles stale Neon sockets without 20s TCP hang)
+                        await asyncio.wait_for(raw_conn.execute("SELECT 1"), timeout=3.0)
                     except Exception:
                         try:
                             await raw_conn.close()

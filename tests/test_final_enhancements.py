@@ -119,16 +119,14 @@ async def test_session_lock_423_unlock_resume_and_logout():
 
 @pytest.mark.asyncio
 async def test_neon_auth_pin_recovery_flow_and_password_preservation():
-    """Verify Secure PIN Reset uses purpose-specific SECURE_PIN_RESET email OTP, rejects cross-purpose reuse, revokes sessions, and blocks replay."""
-    import re
-    from email_service import pin_reset_email_content
-
+    """Verify Secure PIN Reset reuses Neon Auth Sign-In OTP without Resend/SMTP, establishes server-side session, enforces single-use, and preserves login password."""
     await db_manager.initialize()
     uid = str(uuid.uuid4())
     email = f"pytest_pinrec_{uid[:8]}@example.com"
     pwd = "KeepMyPass#2026"
     old_pin = "739152"
     new_pin = "628491"
+    expected_otp = "482917"
 
     async with db_manager.get_connection() as conn:
         await conn.execute(
@@ -148,54 +146,56 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
         )
         await conn.commit()
 
-    captured_emails: list[dict] = []
+    neon_calls: list[tuple[str, dict]] = []
 
-    async def fake_send_email(
-        *, recipient: str, subject: str, text: str, html: str | None = None, from_email: str | None = None
-    ):
-        captured_emails.append(
-            {"recipient": recipient, "subject": subject, "text": text, "html": html, "from_email": from_email}
-        )
+    class FakeNeonClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url: str, json: dict | None = None, headers: dict | None = None):
+            payload = json or {}
+            neon_calls.append((url, payload))
+            if url.endswith("/email-otp/send-verification-otp"):
+                assert payload.get("type") == "sign-in"
+                return httpx.Response(200, json={"success": True})
+            if url.endswith("/sign-in/email-otp"):
+                otp_val = str(payload.get("otp") or "")
+                if otp_val == "999999":
+                    return httpx.Response(400, json={"code": "OTP_EXPIRED", "message": "OTP expired"})
+                if otp_val != expected_otp:
+                    return httpx.Response(400, json={"code": "INVALID_OTP", "message": "Invalid OTP"})
+                return httpx.Response(
+                    200,
+                    json={"token": "neon-session-tok", "user": {"id": uid, "email": email, "emailVerified": True}},
+                )
+            return httpx.Response(404, json={"message": "unexpected"})
 
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. Fail honestly with 503 when transactional email is unconfigured (Neon Auth shared templates unsupported)
-            with patch("main.email_service_configured", return_value=False):
-                r_unconf = await client.post("/api/auth/forgot-secure-pin", json={"email": email})
-                assert r_unconf.status_code == 503, r_unconf.text
-                assert "Secure PIN Reset" in r_unconf.json()["detail"]
-
-            # 2. Dispatch purpose-specific SECURE_PIN_RESET OTP email with exact template and dynamic user name
+            # 1. Works cleanly even when Resend/SMTP are completely unconfigured
             with (
-                patch("main.email_service_configured", return_value=True),
-                patch("email_service.email_service_configured", return_value=True),
-                patch("email_service.send_email", side_effect=fake_send_email),
+                patch("main.email_service_configured", return_value=False),
+                patch("main.NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+                patch("main.create_resilient_async_client", return_value=FakeNeonClient()),
             ):
                 r1 = await client.post("/api/auth/forgot-secure-pin", json={"email": email})
                 assert r1.status_code == 200, r1.text
                 body1 = r1.json()
-                assert body1["provider"] == "purpose_specific_email"
-                assert body1["purpose"] == "SECURE_PIN_RESET"
-                assert len(captured_emails) == 1
+                assert body1["provider"] == "neon_auth"
+                assert body1["purpose"] == "sign-in"
+                assert body1["message"] == "Verification code sent to your registered email."
+                assert len(neon_calls) == 1
+                assert neon_calls[0][1] == {"email": email, "type": "sign-in"}
 
-                sent = captured_emails[0]
-                assert sent["recipient"] == email
-                assert sent["subject"] == "Secure PIN Reset Verification Code – Adaptive Zero Trust AI Framework"
-                assert "Hello PIN Recovery Tester," in sent["text"]
-                assert "reset your Secure PIN for your Adaptive Zero Trust AI Framework account" in sent["text"]
-                assert "Enter this verification code on the Secure PIN Reset page to continue resetting your Secure PIN." in sent["text"]
-                assert "This code is exclusively for Secure PIN Reset." in sent["text"]
-                assert "It is valid for 5 minutes." in sent["text"]
-                assert "Adaptive Zero Trust AI Framework Security Team." in sent["text"]
-                assert "signing in" not in sent["text"].lower()
-                assert "signing in" not in sent["subject"].lower()
-
-                # Resend cooldown must reject immediate repeat request with 429
+                # Resend cooldown blocks immediate repeated OTP request (429)
                 r_cooldown = await client.post("/api/auth/forgot-secure-pin", json={"email": email})
                 assert r_cooldown.status_code == 429
 
-                # Authenticated cross-user email spoofing must fail with 403
+                # Authenticated cross-user email spoofing fails with 403
                 caller_tok = create_access_token(user_id=uid, email="other_user@example.com", role="operator", session_id=1)
                 r_cross = await client.post(
                     "/api/auth/forgot-secure-pin",
@@ -204,66 +204,62 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
                 )
                 assert r_cross.status_code == 403
 
-                otp_match = re.search(r"\n\n(\d{6})\n\n", sent["text"])
-                assert otp_match is not None, f"6-digit OTP not found in email text: {sent['text']}"
-                otp_code = otp_match.group(1)
-
-                # Verify pin_reset_email_content helper directly matches what was sent
-                exp_subj, exp_text, _ = pin_reset_email_content(
-                    user_name="PIN Recovery Tester", recipient=email, otp=otp_code
-                )
-                assert sent["subject"] == exp_subj
-                assert sent["text"] == exp_text
-
-            # 3. Verify DB stores hashed OTP with SECURE_PIN_RESET purpose and 5-minute expiry (never plaintext OTP)
-            async with db_manager.get_connection() as conn:
-                row_res = await conn.execute(
-                    "SELECT purpose, recovery_code, otp_hash, expires_at, created_at FROM pin_reset_tokens WHERE email = %s AND used_at IS NULL",
-                    (email,),
-                )
-                token_row = await row_res.fetchone()
-                assert token_row is not None
-                assert token_row[0] == "SECURE_PIN_RESET"
-                assert token_row[1] == "HASHED"
-                assert token_row[2] and token_row[2] != otp_code
-                exp_dt, crt_dt = token_row[3], token_row[4]
-                if isinstance(exp_dt, datetime) and isinstance(crt_dt, datetime):
-                    exp_utc = exp_dt if exp_dt.tzinfo else exp_dt.replace(tzinfo=timezone.utc)
-                    crt_utc = crt_dt if crt_dt.tzinfo else crt_dt.replace(tzinfo=timezone.utc)
-                    assert timedelta(minutes=4) <= (exp_utc - crt_utc) <= timedelta(minutes=6)
-
-            # 4. Purpose isolation: Secure PIN Reset OTP cannot be used for sign-in, direct PIN MFA, or password-reset OTP verification
-            r_login_with_otp = await client.post("/api/auth/login", json={"email": email, "password": otp_code})
-            assert r_login_with_otp.status_code == 401
-            r_pin_with_otp = await client.post("/api/auth/verify-secure-pin", json={"email": email, "secret_pin": otp_code})
-            assert r_pin_with_otp.status_code == 401
-            r_pwd_otp = await client.post("/api/auth/verify-reset-otp", json={"email": email, "otp": otp_code})
-            assert r_pwd_otp.status_code == 400
-
-            # 5. Wrong OTP fails verification; valid OTP passes /api/auth/verify-secure-pin-otp
-            r_verify_bad = await client.post(
-                "/api/auth/verify-secure-pin-otp", json={"email": email, "recovery_code": "000000"}
-            )
-            assert r_verify_bad.status_code == 400
-            r_verify_ok = await client.post(
-                "/api/auth/verify-secure-pin-otp", json={"email": email, "recovery_code": otp_code}
-            )
-            assert r_verify_ok.status_code == 200, r_verify_ok.text
-            assert r_verify_ok.json()["status"] == "VERIFIED"
-            assert r_verify_ok.json()["purpose"] == "SECURE_PIN_RESET"
-
-            # 6. Complete Secure PIN reset, revoke active sessions, block single-use replay
-            r_bad = await client.post(
+            # 2. Unverified client cannot call reset-secure-pin without valid verified session (401)
+            r_unverified = await client.post(
                 "/api/auth/reset-secure-pin",
-                json={"email": email, "recovery_code": "000000", "new_secret_pin": new_pin, "confirm_new_secret_pin": new_pin},
+                json={"email": email, "new_secret_pin": new_pin, "confirm_new_secret_pin": new_pin},
             )
-            assert r_bad.status_code == 400
+            assert r_unverified.status_code == 401
+            assert r_unverified.json()["detail"] == "Authentication failed. Please verify your identity again."
 
-            r_ok = await client.post(
+            # 3. Verify Sign-In OTP: invalid OTP -> 400, expired OTP -> 400, valid OTP -> 200 + HttpOnly pin_reset_session cookie
+            with (
+                patch("main.NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+                patch("main.create_resilient_async_client", side_effect=lambda **kwargs: FakeNeonClient()),
+            ):
+                r_bad_otp = await client.post(
+                    "/api/auth/verify-secure-pin-otp", json={"email": email, "otp": "000000"}
+                )
+                assert r_bad_otp.status_code == 400
+                assert r_bad_otp.json()["detail"] == "Invalid verification code. Please try again."
+
+                r_exp_otp = await client.post(
+                    "/api/auth/verify-secure-pin-otp", json={"email": email, "otp": "999999"}
+                )
+                assert r_exp_otp.status_code == 400
+                assert r_exp_otp.json()["detail"] == "Verification code expired. Please request a new code."
+
+                r_ok_otp = await client.post(
+                    "/api/auth/verify-secure-pin-otp", json={"email": email, "otp": expected_otp}
+                )
+                assert r_ok_otp.status_code == 200, r_ok_otp.text
+                assert r_ok_otp.json()["status"] == "VERIFIED"
+                assert r_ok_otp.json()["message"] == "Identity verified. Create your new Secure PIN."
+                assert "pin_reset_session" in r_ok_otp.cookies
+
+            # 4. Prevent updating another user's PIN using the verified session
+            r_wrong_user = await client.post(
                 "/api/auth/reset-secure-pin",
-                json={"email": email, "recovery_code": otp_code, "new_secret_pin": new_pin, "confirm_new_secret_pin": new_pin},
+                json={"email": "victim@example.com", "new_secret_pin": new_pin, "confirm_new_secret_pin": new_pin},
             )
-            assert r_ok.status_code == 200, r_ok.text
+            assert r_wrong_user.status_code == 403
+
+            # Weak PIN rejected while keeping session usable for correction
+            r_weak = await client.post(
+                "/api/auth/reset-secure-pin",
+                json={"new_secret_pin": "123456", "confirm_new_secret_pin": "123456"},
+            )
+            assert r_weak.status_code == 400
+
+            # 5. Valid PIN reset succeeds, consumes session, revokes active sessions
+            saved_cookie = client.cookies.get("pin_reset_session")
+            assert saved_cookie
+            r_reset = await client.post(
+                "/api/auth/reset-secure-pin",
+                json={"new_secret_pin": new_pin, "confirm_new_secret_pin": new_pin},
+            )
+            assert r_reset.status_code == 200, r_reset.text
+            assert r_reset.json()["message"] == "Your Secure PIN has been reset successfully."
 
             async with db_manager.get_connection() as conn:
                 sess_res = await conn.execute(
@@ -275,44 +271,21 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
                 assert not bool(sess_row[0])
                 assert sess_row[1] == "REVOKED"
 
-            # Single-use token replay must fail for both verify and reset
-            r_replay_verify = await client.post(
-                "/api/auth/verify-secure-pin-otp", json={"email": email, "recovery_code": otp_code}
-            )
-            assert r_replay_verify.status_code == 400
+            # 6. Replay of already-used pin_reset_session cookie must fail (401)
             r_replay = await client.post(
                 "/api/auth/reset-secure-pin",
-                json={"email": email, "recovery_code": otp_code, "new_secret_pin": "951753", "confirm_new_secret_pin": "951753"},
+                json={"new_secret_pin": "951753", "confirm_new_secret_pin": "951753"},
+                cookies={"pin_reset_session": saved_cookie},
             )
-            assert r_replay.status_code == 400
+            assert r_replay.status_code == 401
 
-            # Existing login password remains untouched; old PIN fails (401) & new PIN works (200)
+            # 7. Existing password preserved; old PIN fails (401) and new PIN succeeds (200)
             r_login = await client.post("/api/auth/login", json={"email": email, "password": pwd})
             assert r_login.status_code == 200
             r_old_pin = await client.post("/api/auth/verify-secure-pin", json={"email": email, "secret_pin": old_pin})
             assert r_old_pin.status_code == 401
             r_new_pin = await client.post("/api/auth/verify-secure-pin", json={"email": email, "secret_pin": new_pin})
             assert r_new_pin.status_code == 200
-
-            # 7. Attempt-limit lockout (PIN_RESET_MAX_ATTEMPTS = 5, isolated from IP rate limit)
-            with (
-                patch("main.enforce_rate_limit", new=AsyncMock()),
-                patch("main.email_service_configured", return_value=True),
-                patch("email_service.email_service_configured", return_value=True),
-                patch("email_service.send_email", side_effect=fake_send_email),
-            ):
-                r2 = await client.post("/api/auth/forgot-secure-pin", json={"email": email})
-                assert r2.status_code == 200
-                for _ in range(4):
-                    r_try = await client.post(
-                        "/api/auth/verify-secure-pin-otp", json={"email": email, "recovery_code": "000000"}
-                    )
-                    assert r_try.status_code == 400
-                r_lock = await client.post(
-                    "/api/auth/verify-secure-pin-otp", json={"email": email, "recovery_code": "000000"}
-                )
-                assert r_lock.status_code == 429
-                assert "Maximum Secure PIN Reset verification attempts exceeded" in r_lock.json()["detail"]
     finally:
         async with db_manager.get_connection() as conn:
             await conn.execute(
@@ -475,6 +448,108 @@ async def test_admin_policy_crud_audit_email_and_sessions_search_sorting():
             if created_pid is not None:
                 await conn.execute("DELETE FROM trust_policies WHERE id = %s", (created_pid,))
             await conn.execute("DELETE FROM audit_logs WHERE user_id = %s OR CAST(details AS TEXT) LIKE %s", (uid, f"%{uid[:6]}%"))
+            await conn.execute("DELETE FROM user_sessions WHERE user_id = %s", (uid,))
+            await conn.execute("DELETE FROM users WHERE id = %s", (uid,))
+            await conn.commit()
+
+
+def test_ml_model_five_status_conditions_and_loading():
+    """Verify MLModelTrainer distinguishes Trained, Training, Untrained, Training Failed, and Model Unavailable cleanly."""
+    from ml_model_training import MLModelTrainer
+
+    trainer = MLModelTrainer()
+    # 1. Real trained model artifacts on disk load cleanly
+    s_trained = trainer.get_model_status_summary()
+    assert s_trained["model_status"] == "trained"
+    assert s_trained["model_status_label"] == "Trained"
+    assert s_trained["training_accuracy"] is not None
+    assert s_trained["validation_accuracy"] is not None
+    assert "Loaded & Verified" in s_trained["model_loading_status"]
+
+    # Real prediction via trained network & behavioral models
+    import numpy as np
+    beh = trainer.predict_anomaly(np.array([3.5, 0.05, 450.0, 300.0, 12.0, 8.0, 5.0, 90.0, 5.0]))
+    assert "anomaly_score" in beh and beh.get("model_status") != "MODEL_UNAVAILABLE"
+    net = trainer.predict_network_threat(np.zeros(78, dtype=np.float64))
+    assert "predicted_label" in net and net.get("model_status") != "MODEL_UNAVAILABLE"
+
+    # 2. Training in progress
+    orig_status = trainer.training_status
+    orig_net = trainer.network_model
+    try:
+        trainer.training_status = "training"
+        assert trainer.get_model_status_summary()["model_status"] == "training"
+        assert trainer.get_model_status_summary()["model_status_label"] == "Training"
+
+        # 3. Training failed
+        trainer.training_status = "training_failed"
+        trainer.training_error = "Simulated dataset missing error"
+        s_fail = trainer.get_model_status_summary()
+        assert s_fail["model_status"] == "training_failed"
+        assert s_fail["model_status_label"] == "Training Failed"
+        assert "Simulated dataset missing error" in (s_fail["training_error"] or "")
+
+        # 4. Model Unavailable (artifact file exists on disk, but failed to load into memory)
+        trainer.training_status = "model_unavailable"
+        trainer.network_model = None
+        s_unavail = trainer.get_model_status_summary()
+        assert s_unavail["model_status"] == "model_unavailable"
+        assert s_unavail["model_status_label"] == "Model Unavailable"
+    finally:
+        trainer.training_status = orig_status
+        trainer.training_error = None
+        trainer.network_model = orig_net
+
+
+def test_ml_model_untrained_state_when_artifacts_missing(tmp_path):
+    """Verify MLModelTrainer reports Untrained when no best_model.joblib artifact exists in model_dir."""
+    from ml_model_training import MLModelTrainer
+
+    fresh_trainer = MLModelTrainer(model_dir=str(tmp_path / "empty_models"))
+    summary = fresh_trainer.get_model_status_summary()
+    assert summary["model_status"] == "untrained"
+    assert summary["model_status_label"] == "Untrained"
+
+
+@pytest.mark.asyncio
+async def test_admin_sessions_risk_level_and_ip_status_search():
+    """Verify /api/admin/sessions includes risk_level and searches across IP address and session status."""
+    await db_manager.initialize()
+    admin_key = (os.getenv("ADMIN_ACCESS_KEY") or "").strip()
+    assert admin_key, "ADMIN_ACCESS_KEY must be set in test environment"
+    admin_headers = {"X-Admin-Access-Key": admin_key}
+
+    uid = str(uuid.uuid4())
+    email = f"pytest_risk_sess_{uid[:8]}@example.com"
+    test_ip = "198.51.100.77"
+    async with db_manager.get_connection() as conn:
+        await conn.execute(
+            """INSERT INTO users
+               (id, email, password_hash, pin_hash, name, role, is_active, email_verified, secure_pin_configured, mfa_enabled)
+               VALUES (%s, %s, %s, %s, 'Risk Search Tester', 'operator', TRUE, TRUE, TRUE, TRUE)""",
+            (uid, email, hash_password("StrongRisk#2026"), hash_secret_pin("849271")),
+        )
+        await conn.execute(
+            """INSERT INTO user_sessions
+               (user_id, session_token, is_active, session_status, trust_score, risk_score, ip_address, created_at)
+               VALUES (%s, %s, TRUE, 'RESTRICTED', 42.0, 82.0, %s, NOW())""",
+            (uid, f"risk_sess_{uid[:8]}", test_ip),
+        )
+        await conn.commit()
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_ip = await client.get(f"/api/admin/sessions?search={test_ip}", headers=admin_headers)
+            assert r_ip.status_code == 200
+            rows = r_ip.json()
+            assert any(r["ip_address"] == test_ip and r["risk_level"] == "CRITICAL" for r in rows)
+
+            r_stat = await client.get("/api/admin/sessions?search=RESTRICTED", headers=admin_headers)
+            assert r_stat.status_code == 200
+            assert any(r["email"] == email and r["session_status"] == "RESTRICTED" for r in r_stat.json())
+    finally:
+        async with db_manager.get_connection() as conn:
             await conn.execute("DELETE FROM user_sessions WHERE user_id = %s", (uid,))
             await conn.execute("DELETE FROM users WHERE id = %s", (uid,))
             await conn.commit()

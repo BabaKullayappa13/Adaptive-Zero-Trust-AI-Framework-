@@ -136,14 +136,9 @@ def main() -> int:
     backend_env["PYTHONUNBUFFERED"] = "1"
     backend_env["ADMIN_ACCESS_KEY"] = admin_key
     backend_env["ADMIN_SESSION_SECRET"] = session_secret
-    backend_env["SMTP_HOST"] = "127.0.0.1"
-    backend_env["SMTP_PORT"] = str(smtp_port)
-    backend_env["SMTP_USERNAME"] = "e2e-smtp"
-    backend_env["SMTP_PASSWORD"] = "e2e-smtp"
-    backend_env["SMTP_FROM_EMAIL"] = "security@zerotrust.local"
-    backend_env["SMTP_STARTTLS"] = "false"
-    backend_env["SMTP_SKIP_AUTH"] = "true"
-    backend_env.pop("RESEND_API_KEY", None)
+    # Ensure transactional email / SMTP / Resend remain unset so E2E verifies Neon Auth Sign-In OTP natively
+    for k in ("RESEND_API_KEY", "SECURE_PIN_RESET_FROM_EMAIL", "SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM_EMAIL"):
+        backend_env.pop(k, None)
 
     frontend_env = os.environ.copy()
     frontend_env["BACKEND_API_URL"] = "http://127.0.0.1:8011"

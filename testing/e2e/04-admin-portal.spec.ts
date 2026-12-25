@@ -48,7 +48,7 @@ test.describe.serial('Administrator Authentication, User Deletion, Threat Simula
     await page.goto('/admin/users')
     await expect(page.getByPlaceholder('Search by email, name, role...')).toBeVisible()
     await page.getByPlaceholder('Search by email, name, role...').fill(disposableDeleteEmail)
-    await expect(page.getByText(disposableDeleteEmail)).toBeVisible()
+    await expect(page.getByText(disposableDeleteEmail)).toBeVisible({ timeout: 25_000 })
 
     await page.getByRole('button', { name: `Delete user ${disposableDeleteEmail}` }).click()
     await expect(page.getByRole('dialog')).toBeVisible()
@@ -170,9 +170,37 @@ test.describe.serial('Administrator Authentication, User Deletion, Threat Simula
       await page.getByRole('button', { name: 'Clear session search' }).click()
     }
 
-    // 8. Visit remaining admin modules cleanly
+    // 8. Live Threat Feed (/admin/security): Live Zero Trust User Sessions search bar + AI & Dataset Intelligence (/admin/xai)
+    await page.goto('/admin/security')
+    await expect(page.getByRole('heading', { name: 'Live Threat Feed & Security Posture' })).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    const liveFeedPanel = page.locator('section.soc-panel').filter({ hasText: 'Live Zero Trust User Sessions' })
+    const feedSearch = liveFeedPanel.getByLabel(
+      'Search live Zero Trust user sessions by username, email, session ID, IP address, session status, or risk level'
+    )
+    await expect(feedSearch).toBeVisible()
+    const liveFeedRows = liveFeedPanel.locator('tbody tr')
+    if ((await liveFeedRows.count()) > 0 && !(await liveFeedRows.first().innerText()).includes('No active sessions')) {
+      const firstRowCells = await liveFeedRows.first().locator('td').allInnerTexts()
+      const firstIp = (firstRowCells[5] || '').trim()
+      if (firstIp) {
+        await feedSearch.fill(firstIp)
+        await expect(liveFeedPanel.locator('tbody tr').first()).toContainText(firstIp)
+        await liveFeedPanel.getByRole('button', { name: 'Clear search query' }).click()
+      }
+      const firstRisk = (firstRowCells[3] || '').trim().split(/\s+/).pop() || ''
+      if (firstRisk) {
+        await feedSearch.fill(firstRisk)
+        await expect(liveFeedPanel.locator('tbody tr').first()).toContainText(firstRisk)
+        await liveFeedPanel.getByRole('button', { name: 'Clear search query' }).click()
+      }
+    }
+    await feedSearch.fill('__no_such_session_query_2026__')
+    await expect(liveFeedPanel.getByText('No matching sessions found')).toBeVisible()
+    await liveFeedPanel.getByRole('button', { name: 'Clear search query' }).click()
+    await expect(feedSearch).toHaveValue('')
+
     const adminRoutes = [
-      '/admin/security',
       '/admin/performance',
       '/admin/federated-learning',
       '/admin/xai',
@@ -189,8 +217,11 @@ test.describe.serial('Administrator Authentication, User Deletion, Threat Simula
     await page.waitForLoadState('networkidle')
     await expect(page.getByText(/CICIDS2017 \(Cleaned \/ Unified Multi-Class Dataset\)/i)).toBeVisible()
     await expect(page.getByText('500,000').first()).toBeVisible()
-    await expect(page.getByText('DDoS-HTTP3-RapidReset-2026')).toBeVisible()
-    await expect(page.getByText(/Model Status: Trained & Loaded/i)).toBeVisible()
+    await expect(page.getByText('DDoS-HTTP3-RapidReset-2026', { exact: true })).toBeVisible()
+    await expect(page.getByText(/Model Status: Trained$/i)).toBeVisible()
+    await expect(page.getByText('Training Accuracy')).toBeVisible()
+    await expect(page.getByText('Validation Accuracy')).toBeVisible()
+    await expect(page.getByText('Model Loading Status')).toBeVisible()
     await saveEvidenceScreenshot(page, 'admin-xai-dataset-intel.png')
 
     // 9. Admin logout

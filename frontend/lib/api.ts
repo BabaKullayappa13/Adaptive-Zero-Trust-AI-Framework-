@@ -358,6 +358,14 @@ class APIClient {
     return this.client.get('/api/admin/ai-monitoring/overview')
   }
 
+  async trainAIModels() {
+    return this.client.post('/api/admin/ai-monitoring/train', {})
+  }
+
+  async reloadAIModels() {
+    return this.client.post('/api/admin/ai-monitoring/reload', {})
+  }
+
   async getAIMonitoringEvents(limit: number = 50) {
     return this.client.get(`/api/admin/ai-monitoring/events?limit=${limit}`)
   }

@@ -15,12 +15,13 @@ from typing import Dict, Any, Optional, List
 class SecurityEventPipeline:
     """Unified pipeline orchestrator enforcing end-to-end security consistency"""
 
-    def __init__(self, db_connect_func, trust_risk_engine, xai_service, policy_engine, hybrid_cloud_service):
+    def __init__(self, db_connect_func, trust_risk_engine, xai_service, policy_engine, hybrid_cloud_service, ml_trainer=None):
         self.db_connect = db_connect_func
         self.trust_risk = trust_risk_engine
         self.xai = xai_service
         self.policy = policy_engine
         self.hybrid_cloud = hybrid_cloud_service
+        self.ml_trainer = ml_trainer
 
     async def evaluate_pipeline_event(
         self,
@@ -91,11 +92,41 @@ class SecurityEventPipeline:
                 except Exception:
                     clean_session_id = None
 
-            # 2. Risk Evaluation Signals
+            # 2. Risk Evaluation Signals (invoke trained ML models when telemetry/flow features are supplied)
             is_new_device = bool(device_info.get("is_new_device", False))
             failed_attempts = int(telemetry.get("failed_attempts", 0))
             idle_seconds = int(telemetry.get("idle_seconds", 0))
+            dev_trust_val = float(device_info.get("device_trust_score", 85.0 if not is_new_device else 45.0))
             ai_anomaly_score = float(telemetry.get("ai_anomaly_score", 0.0))
+            network_prediction = None
+
+            if self.ml_trainer is not None:
+                import numpy as _np
+                if "ai_anomaly_score" not in telemetry and any(
+                    k in telemetry for k in ("keystroke_speed", "mouse_speed", "idle_seconds")
+                ):
+                    loc_dev = 95.0 if location_info.get("impossible_travel_detected") else (
+                        65.0 if location_info.get("vpn_detected") else 10.0
+                    )
+                    feat_vec = _np.array([
+                        float(telemetry.get("keystroke_speed", 3.8)),
+                        float(telemetry.get("keystroke_variance", 0.08)),
+                        float(telemetry.get("mouse_speed", 420.0)),
+                        float(telemetry.get("mouse_distance", 250.0)),
+                        float(telemetry.get("click_count", 4.0)),
+                        float(telemetry.get("scroll_count", 2.0)),
+                        float(idle_seconds),
+                        dev_trust_val,
+                        loc_dev,
+                    ])
+                    beh_res = self.ml_trainer.predict_anomaly(feat_vec)
+                    ai_anomaly_score = float(beh_res.get("anomaly_score", ai_anomaly_score))
+
+                if "flow_features" in telemetry and telemetry["flow_features"] is not None:
+                    net_res = self.ml_trainer.predict_network_threat(_np.asarray(telemetry["flow_features"]))
+                    network_prediction = net_res
+                    ai_anomaly_score = max(ai_anomaly_score, float(net_res.get("risk_score", 0.0)))
+
             keystroke_anomaly = bool(telemetry.get("keystroke_anomaly", False))
             mouse_anomaly = bool(telemetry.get("mouse_anomaly", False))
 

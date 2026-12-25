@@ -35,7 +35,7 @@ from neon_network import (
     classify_neon_error,
     diagnose_neon_http_endpoint,
 )
-from email_service import EmailDeliveryError, email_service_configured, send_email, send_pin_reset_email
+from email_service import EmailDeliveryError, email_service_configured, send_email
 from password_reset import PasswordResetService
 from pdf_report import build_activity_statement_pdf, format_audit_reason_en, format_timestamp_ist
 
@@ -123,7 +123,14 @@ policy_engine = ZeroTrustPolicyEngine(db_connect)
 research_eval_service = ResearchEvaluationModule(db_connect)
 ieee_comparison_service = IEEEBaselineComparison(db_connect)
 from security_pipeline import SecurityEventPipeline
-security_pipeline = SecurityEventPipeline(db_connect, trust_risk_engine, xai_service, policy_engine, hybrid_cloud_service)
+security_pipeline = SecurityEventPipeline(
+    db_connect,
+    trust_risk_engine,
+    xai_service,
+    policy_engine,
+    hybrid_cloud_service,
+    ml_trainer=ml_trainer,
+)
 from image_classifier import ImageClassifierService
 image_classifier_service = ImageClassifierService(db_connect)
 password_reset_service = PasswordResetService(db_connect)
@@ -208,13 +215,13 @@ class ForgotSecurePinRequest(BaseModel):
 
 class VerifySecurePinOtpRequest(BaseModel):
     email: EmailStr
-    recovery_code: str = Field(..., min_length=4, max_length=10)
+    otp: Optional[str] = Field(None, min_length=4, max_length=10)
+    recovery_code: Optional[str] = Field(None, min_length=4, max_length=10)
 
 class ResetSecurePinRequest(BaseModel):
-    email: EmailStr
-    recovery_code: str = Field(..., min_length=4, max_length=10)
     new_secret_pin: str = Field(..., min_length=1, max_length=16)
     confirm_new_secret_pin: str = Field(..., min_length=1, max_length=16)
+    email: Optional[EmailStr] = None
 
 class ChangeSecurePinRequest(BaseModel):
     current_password: str
@@ -376,7 +383,11 @@ async def add_security_headers(request: Request, call_next):
 
     # CSRF protection for state-changing requests authenticated via cookies (without Bearer header)
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        has_auth_cookie = bool(request.cookies.get("admin_session") or request.cookies.get("admin_jwt"))
+        has_auth_cookie = bool(
+            request.cookies.get("admin_session")
+            or request.cookies.get("admin_jwt")
+            or request.cookies.get("pin_reset_session")
+        )
         has_bearer = bool(request.headers.get("authorization"))
         if has_auth_cookie and not has_bearer:
             import re as _re
@@ -1890,84 +1901,37 @@ async def verify_pin_challenge(req: PinVerifyRequest, request: Request, conn: Da
     }
 
 
-PIN_RESET_PURPOSE = "SECURE_PIN_RESET"
-PIN_RESET_MAX_ATTEMPTS = 5
+PIN_RESET_SESSION_PURPOSE = "PIN_RESET_SESSION"
+PIN_RESET_COOKIE_NAME = "pin_reset_session"
 
 
-def _hash_pin_reset_otp(email_clean: str, otp_clean: str, token_hash: str) -> str:
-    """Bind a Secure PIN Reset OTP cryptographically to its email, per-request token_hash, and SECURE_PIN_RESET purpose."""
-    msg = f"{PIN_RESET_PURPOSE}:{email_clean}:{token_hash}:{otp_clean}".encode("utf-8")
-    return hmac.new(SECRET_KEY.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+def _map_neon_signin_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, str]:
+    """Translate Neon Auth Sign-In OTP responses into standardized user-facing messages."""
+    err_code = ""
+    raw_msg = ""
+    try:
+        err_data = resp.json()
+        if isinstance(err_data, dict):
+            err_code = str(err_data.get("code", "")).upper()
+            raw_msg = str(err_data.get("message") or err_data.get("detail") or "").strip()
+    except Exception:
+        raw_msg = (resp.text or "").strip()
 
-
-async def _validate_pin_reset_otp_record(
-    conn: DatabaseConnection,
-    email_clean: str,
-    code_clean: str,
-):
-    """Validate an unconsumed, non-expired SECURE_PIN_RESET OTP and enforce attempt limits."""
-    res = await conn.execute(
-        """SELECT id, user_id, expires_at, token_hash, otp_hash, recovery_code, attempts, purpose
-           FROM pin_reset_tokens
-           WHERE email = %s AND used_at IS NULL AND COALESCE(purpose, 'SECURE_PIN_RESET') = %s
-           ORDER BY created_at DESC LIMIT 1""",
-        (email_clean, PIN_RESET_PURPOSE),
-    )
-    token_row = await res.fetchone()
-    if token_row:
-        tok_exp_dt = _parse_utc_dt(token_row[2])
-        if tok_exp_dt and tok_exp_dt <= datetime.now(timezone.utc):
-            token_row = None
-
-    if not token_row:
-        raise HTTPException(
-            status_code=400,
-            detail="No active Secure PIN Reset request found or verification code has expired. Please request a new code.",
-        )
-
-    token_id, user_id, _, token_hash, stored_otp_hash, legacy_code, attempts, _ = token_row
-    current_attempts = int(attempts or 0)
-    if current_attempts >= PIN_RESET_MAX_ATTEMPTS:
-        await conn.execute("UPDATE pin_reset_tokens SET used_at = NOW() WHERE id = %s", (token_id,))
-        await conn.commit()
-        raise HTTPException(
-            status_code=429,
-            detail="Too many failed Secure PIN Reset verification attempts. Please request a new verification code.",
-        )
-
-    if stored_otp_hash:
-        expected_hash = _hash_pin_reset_otp(email_clean, code_clean, str(token_hash or ""))
-        otp_valid = hmac.compare_digest(expected_hash, str(stored_otp_hash))
-    elif legacy_code and legacy_code not in ("HASHED", "NEON_OTP"):
-        otp_valid = secrets.compare_digest(str(legacy_code), code_clean)
-    else:
-        otp_valid = False
-
-    if not otp_valid:
-        new_attempts = current_attempts + 1
-        if new_attempts >= PIN_RESET_MAX_ATTEMPTS:
-            await conn.execute(
-                "UPDATE pin_reset_tokens SET attempts = %s, used_at = NOW() WHERE id = %s",
-                (new_attempts, token_id),
-            )
-            await conn.commit()
-            raise HTTPException(
-                status_code=429,
-                detail="Maximum Secure PIN Reset verification attempts exceeded. Please request a new verification code.",
-            )
-        await conn.execute(
-            "UPDATE pin_reset_tokens SET attempts = %s WHERE id = %s",
-            (new_attempts, token_id),
-        )
-        await conn.commit()
-        raise HTTPException(status_code=400, detail="Invalid or expired Secure PIN Reset verification code.")
-
-    return token_id, user_id
+    lowered = raw_msg.lower()
+    if resp.status_code == 429 or "TOO_MANY" in err_code or "RATE_LIMIT" in err_code or "too many" in lowered or "rate limit" in lowered:
+        return 429, "Too many attempts. Please wait before requesting or retrying a verification code."
+    if "EXPIRED" in err_code or "expired" in lowered:
+        return 400, "Verification code expired. Please request a new code."
+    if "INVALID_OTP" in err_code or "invalid otp" in lowered or "incorrect" in lowered or "invalid" in lowered:
+        return 400, "Invalid verification code. Please try again."
+    if resp.status_code >= 500:
+        return 502, default_msg
+    return (resp.status_code if resp.status_code >= 400 else 400), (raw_msg or default_msg)
 
 
 @app.post("/api/auth/forgot-secure-pin", tags=["Authentication"])
 async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
-    """Initiate Secure PIN Reset using purpose-specific SECURE_PIN_RESET OTP and email template (isolated from sign-in OTP)."""
+    """Initiate Secure PIN Reset by dispatching Neon Auth's existing Sign-In OTP to the user's verified email."""
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
 
@@ -1979,17 +1943,10 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
             payload = decode_token(bearer_token)
             token_email = str(payload.get("email") or "").strip().lower()
             if token_email and token_email != email_clean:
-                raise HTTPException(status_code=403, detail="Cannot request a Secure PIN Reset for another user account.")
+                raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
 
-    if not email_service_configured():
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Purpose-specific Secure PIN Reset email delivery is unavailable because transactional email "
-                "(RESEND_API_KEY + SECURE_PIN_RESET_FROM_EMAIL or SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL) "
-                "is not configured. Neon Auth shared templates only support sign-in/password-reset and cannot be reused for Secure PIN Reset."
-            ),
-        )
+    if not NEON_AUTH_URL:
+        raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
 
     await enforce_rate_limit(f"forgot_pin:ip:{ip_address}", "forgot_password")
     await enforce_rate_limit(f"forgot_pin:email:{email_clean}", "forgot_password")
@@ -1997,50 +1954,62 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
         f"forgot_pin:cooldown:{email_clean}",
         max_requests=1,
         window_seconds=30,
-        detail="Please wait 30 seconds before requesting another Secure PIN Reset verification code.",
+        detail="Please wait 30 seconds before requesting another verification code.",
     )
 
     res = await conn.execute("SELECT id, name, email_verified, is_active FROM users WHERE email = %s", (email_clean,))
     user = await res.fetchone()
-    if not user or not bool(user[2]) or not bool(user[3]):
+    neon_verified = False
+    if db_manager.is_postgres:
+        try:
+            na_res = await conn.execute(
+                'SELECT "emailVerified" FROM neon_auth."user" WHERE LOWER(email) = %s LIMIT 1',
+                (email_clean,),
+            )
+            na_row = await na_res.fetchone()
+            if na_row:
+                neon_verified = bool(na_row[0])
+        except Exception:
+            pass
+
+    if user and neon_verified and not bool(user[2]) and bool(user[3]):
+        await conn.execute("UPDATE users SET email_verified = TRUE WHERE id = %s", (user[0],))
+        await conn.commit()
+
+    is_verified = bool(user and (bool(user[2]) or neon_verified))
+    if not user or not is_verified or not bool(user[3]):
+        # Prevent email enumeration: return generic success without disclosing account existence
         return {
             "status": "SUCCESS",
-            "provider": "purpose_specific_email",
-            "purpose": PIN_RESET_PURPOSE,
-            "message": f"If an account exists for {email_clean}, a Secure PIN Reset verification code has been sent.",
+            "provider": "neon_auth",
+            "purpose": "sign-in",
+            "message": "Verification code sent to your registered email.",
             "email": email_clean,
         }
 
     user_id = user[0]
-    display_name = str(user[1]).strip() if len(user) > 1 and user[1] else ""
-    if not display_name:
-        display_name = email_clean.split("@")[0] or "User"
-
-    token_str = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(token_str.encode()).hexdigest()
-    expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)
-    recovery_code = "".join(secrets.choice("0123456789") for _ in range(6))
-    otp_hash = _hash_pin_reset_otp(email_clean, recovery_code, token_hash)
-
-    # Invalidate prior unused Secure PIN Reset requests for this email so older OTPs cannot be replayed
-    await conn.execute(
-        "UPDATE pin_reset_tokens SET used_at = NOW() WHERE email = %s AND used_at IS NULL",
-        (email_clean,),
-    )
-    await conn.execute(
-        """INSERT INTO pin_reset_tokens
-           (user_id, email, token_hash, recovery_code, purpose, otp_hash, attempts, expires_at, created_at)
-           VALUES (%s, %s, %s, 'HASHED', %s, %s, 0, %s, NOW())""",
-        (user_id, email_clean, token_hash, PIN_RESET_PURPOSE, otp_hash, expires_at),
-    )
-    await conn.commit()
 
     try:
-        await send_pin_reset_email(user_name=display_name, recipient=email_clean, otp=recovery_code)
-    except EmailDeliveryError as exc:
-        await conn.execute("DELETE FROM pin_reset_tokens WHERE token_hash = %s", (token_hash,))
-        await conn.commit()
-        raise HTTPException(status_code=503, detail=f"Failed to deliver Secure PIN Reset verification email: {exc}")
+        async with create_resilient_async_client(timeout=12.0) as client:
+            resp = await client.post(
+                f"{NEON_AUTH_URL}/email-otp/send-verification-otp",
+                json={"email": email_clean, "type": "sign-in"},
+                headers={"Content-Type": "application/json", "Origin": FRONTEND_URL},
+            )
+            if resp.status_code not in (200, 201):
+                status_out, msg_out = _map_neon_signin_otp_error(
+                    resp,
+                    "Unable to dispatch verification code via Neon Auth.",
+                )
+                raise HTTPException(status_code=status_out, detail=msg_out)
+    except HTTPException:
+        raise
+    except Exception as e:
+        diag = classify_neon_error(e, NEON_AUTH_URL)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}",
+        )
 
     await conn.execute(
         """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
@@ -2049,16 +2018,16 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
             str(uuid.uuid4()),
             user_id,
             ip_address,
-            {"provider": "purpose_specific_email", "purpose": PIN_RESET_PURPOSE, "email": email_clean},
+            {"provider": "neon_auth", "purpose": "sign-in", "email": email_clean},
         ),
     )
     await conn.commit()
 
     return {
         "status": "SUCCESS",
-        "provider": "purpose_specific_email",
-        "purpose": PIN_RESET_PURPOSE,
-        "message": "Recovery OTP sent successfully. Please check your registered email.",
+        "provider": "neon_auth",
+        "purpose": "sign-in",
+        "message": "Verification code sent to your registered email.",
         "email": email_clean,
     }
 
@@ -2069,39 +2038,189 @@ async def verify_secure_pin_otp_endpoint(
     request: Request,
     conn: DatabaseConnection = Depends(get_db),
 ):
-    """Verify the 6-digit Secure PIN Reset OTP prior to setting a new PIN (purpose-bound to SECURE_PIN_RESET)."""
+    """Verify Neon Auth Sign-In OTP and establish a single-use server-side PIN reset session bound to the verified user."""
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        bearer_token = auth_header[7:].strip()
+        if bearer_token:
+            payload = decode_token(bearer_token)
+            token_email = str(payload.get("email") or "").strip().lower()
+            if token_email and token_email != email_clean:
+                raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
+
     await enforce_rate_limit(f"reset_pin:ip:{ip_address}", "reset_password")
     await enforce_rate_limit(f"reset_pin:email:{email_clean}", "reset_password")
 
-    code_clean = req.recovery_code.strip()
+    code_clean = (req.otp or req.recovery_code or "").strip()
     if not code_clean.isdigit() or len(code_clean) != 6:
-        raise HTTPException(status_code=400, detail="Enter a valid 6-digit Secure PIN Reset verification code.")
+        raise HTTPException(status_code=400, detail="Invalid verification code. Please try again.")
 
-    token_id, _ = await _validate_pin_reset_otp_record(conn, email_clean, code_clean)
-    await conn.execute("UPDATE pin_reset_tokens SET verified_at = NOW() WHERE id = %s", (token_id,))
+    if not NEON_AUTH_URL:
+        raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
+
+    neon_payload: Dict[str, Any] = {}
+    try:
+        async with create_resilient_async_client(timeout=12.0) as client:
+            resp = await client.post(
+                f"{NEON_AUTH_URL}/sign-in/email-otp",
+                json={"email": email_clean, "otp": code_clean},
+                headers={"Content-Type": "application/json", "Origin": FRONTEND_URL},
+            )
+            if resp.status_code not in (200, 201):
+                status_out, msg_out = _map_neon_signin_otp_error(
+                    resp,
+                    "Authentication failed. Please verify your identity again.",
+                )
+                raise HTTPException(status_code=status_out, detail=msg_out)
+            try:
+                neon_payload = resp.json() if resp.content else {}
+            except Exception:
+                neon_payload = {}
+    except HTTPException:
+        raise
+    except Exception as e:
+        diag = classify_neon_error(e, NEON_AUTH_URL)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}",
+        )
+
+    neon_user = neon_payload.get("user") if isinstance(neon_payload, dict) else None
+    if isinstance(neon_user, dict) and neon_user.get("email"):
+        if str(neon_user["email"]).strip().lower() != email_clean:
+            raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
+
+    u_res = await conn.execute(
+        "SELECT id, is_active, email_verified FROM users WHERE email = %s",
+        (email_clean,),
+    )
+    u_row = await u_res.fetchone()
+    if not u_row or not bool(u_row[1]):
+        raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
+
+    user_id = str(u_row[0])
+    if not bool(u_row[2]):
+        await conn.execute("UPDATE users SET email_verified = TRUE WHERE id = %s", (user_id,))
+
+    # Create a tightly-scoped, single-use, 10-minute server-side PIN reset session bound to verified user identity
+    reset_session_token = create_challenge_token(
+        user_id=user_id,
+        email=email_clean,
+        challenge_type=PIN_RESET_SESSION_PURPOSE,
+        expires_delta=timedelta(minutes=10),
+    )
+    session_hash = hashlib.sha256(reset_session_token.encode()).hexdigest()
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+
+    await conn.execute(
+        "UPDATE pin_reset_tokens SET used_at = NOW() WHERE (email = %s OR user_id = %s) AND used_at IS NULL",
+        (email_clean, user_id),
+    )
+    await conn.execute(
+        """INSERT INTO pin_reset_tokens
+           (user_id, email, token_hash, recovery_code, purpose, attempts, verified_at, expires_at, created_at)
+           VALUES (%s, %s, %s, 'NEON_OTP', %s, 0, NOW(), %s, NOW())""",
+        (user_id, email_clean, session_hash, PIN_RESET_SESSION_PURPOSE, expires_at),
+    )
+    await conn.execute(
+        """INSERT INTO audit_logs (id, user_id, action_type, status, risk_level, trust_level, ip_address, details, created_at)
+           VALUES (%s, %s, 'PIN_RESET_OTP_VERIFIED', 'SUCCESS', 'LOW', 'NORMAL', %s, %s, NOW())""",
+        (
+            str(uuid.uuid4()),
+            user_id,
+            ip_address,
+            {"provider": "neon_auth", "purpose": "sign-in", "email": email_clean},
+        ),
+    )
     await conn.commit()
 
-    return {
-        "status": "VERIFIED",
-        "purpose": PIN_RESET_PURPOSE,
-        "message": "Secure PIN Reset OTP verified successfully. Set your new 6-digit Secure PIN.",
-        "email": email_clean,
-    }
+    is_https = request.url.scheme == "https" or (request.headers.get("x-forwarded-proto") or "").lower() == "https"
+    response = JSONResponse(
+        status_code=200,
+        content={
+            "status": "VERIFIED",
+            "verified": True,
+            "provider": "neon_auth",
+            "purpose": "sign-in",
+            "message": "Identity verified. Create your new Secure PIN.",
+            "email": email_clean,
+        },
+    )
+    response.set_cookie(
+        key=PIN_RESET_COOKIE_NAME,
+        value=reset_session_token,
+        max_age=600,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return response
 
 
 @app.post("/api/auth/reset-secure-pin", tags=["Authentication"])
 async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
-    """Complete 6-digit Secure PIN Reset after validating the purpose-specific SECURE_PIN_RESET OTP (isolated from sign-in)."""
-    email_clean = req.email.strip().lower()
+    """Complete 6-digit Secure PIN Reset authorized strictly by the server-verified PIN_RESET_SESSION."""
     ip_address = request.client.host if request.client else "127.0.0.1"
     await enforce_rate_limit(f"reset_pin:ip:{ip_address}", "reset_password")
-    await enforce_rate_limit(f"reset_pin:email:{email_clean}", "reset_password")
-    code_clean = req.recovery_code.strip()
 
-    if not code_clean.isdigit() or len(code_clean) != 6:
-        raise HTTPException(status_code=400, detail="Enter a valid 6-digit Secure PIN Reset verification code.")
+    session_token = (request.cookies.get(PIN_RESET_COOKIE_NAME) or "").strip()
+    if not session_token:
+        raise HTTPException(status_code=401, detail="Authentication failed. Please verify your identity again.")
+
+    try:
+        session_payload = decode_token(session_token, expected_type="challenge")
+    except HTTPException:
+        raise HTTPException(status_code=401, detail="Authentication failed. Please verify your identity again.")
+
+    if session_payload.get("challenge_type") != PIN_RESET_SESSION_PURPOSE:
+        raise HTTPException(status_code=401, detail="Authentication failed. Please verify your identity again.")
+
+    session_jti = session_payload.get("jti")
+    if await is_token_jti_revoked(session_jti):
+        raise HTTPException(status_code=401, detail="Authentication failed. Please verify your identity again.")
+
+    user_id = str(session_payload.get("sub") or "").strip()
+    email_clean = str(session_payload.get("email") or "").strip().lower()
+    if not user_id or not email_clean:
+        raise HTTPException(status_code=401, detail="Authentication failed. Please verify your identity again.")
+
+    # Reject any mismatched identity supplied by client or active Bearer session
+    if req.email and req.email.strip().lower() != email_clean:
+        raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        bearer_token = auth_header[7:].strip()
+        if bearer_token:
+            bearer_payload = decode_token(bearer_token)
+            bearer_sub = str(bearer_payload.get("sub") or "").strip()
+            bearer_email = str(bearer_payload.get("email") or "").strip().lower()
+            if (bearer_sub and bearer_sub != user_id) or (bearer_email and bearer_email != email_clean):
+                raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
+
+    await enforce_rate_limit(f"reset_pin:user:{user_id}", "reset_password")
+
+    session_hash = hashlib.sha256(session_token.encode()).hexdigest()
+    tok_res = await conn.execute(
+        """SELECT id, expires_at, verified_at, used_at
+           FROM pin_reset_tokens
+           WHERE token_hash = %s AND user_id = %s AND email = %s AND purpose = %s
+           LIMIT 1""",
+        (session_hash, user_id, email_clean, PIN_RESET_SESSION_PURPOSE),
+    )
+    tok_row = await tok_res.fetchone()
+    if not tok_row or tok_row[2] is None or tok_row[3] is not None:
+        raise HTTPException(status_code=401, detail="Authentication failed. Please verify your identity again.")
+
+    tok_exp_dt = _parse_utc_dt(tok_row[1])
+    if tok_exp_dt and tok_exp_dt <= datetime.now(timezone.utc):
+        await conn.execute("UPDATE pin_reset_tokens SET used_at = NOW() WHERE id = %s", (tok_row[0],))
+        await conn.commit()
+        raise HTTPException(status_code=401, detail="Verification code expired. Please request a new code.")
 
     if req.new_secret_pin.strip() != req.confirm_new_secret_pin.strip():
         raise HTTPException(status_code=400, detail="New Secure PIN values do not match.")
@@ -2110,7 +2229,10 @@ async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request
     if not is_valid:
         raise HTTPException(status_code=400, detail=validation_msg)
 
-    _, user_id = await _validate_pin_reset_otp_record(conn, email_clean, code_clean)
+    u_chk = await conn.execute("SELECT is_active FROM users WHERE id = %s", (user_id,))
+    u_chk_row = await u_chk.fetchone()
+    if not u_chk_row or not bool(u_chk_row[0]):
+        raise HTTPException(status_code=403, detail="Authentication failed. Please verify your identity again.")
 
     new_hash = hash_secret_pin(req.new_secret_pin)
 
@@ -2121,11 +2243,16 @@ async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request
            WHERE id = %s""",
         (new_hash, user_id),
     )
-    # Mark all unconsumed recovery tokens for this user/email as used (single-use enforcement)
+    # Single-use enforcement: consume all active reset tokens for this user and revoke JTI
     await conn.execute(
-        "UPDATE pin_reset_tokens SET used_at = NOW() WHERE email = %s AND used_at IS NULL",
-        (email_clean,),
+        "UPDATE pin_reset_tokens SET used_at = NOW() WHERE (email = %s OR user_id = %s) AND used_at IS NULL",
+        (email_clean, user_id),
     )
+    if session_jti:
+        exp_ts = session_payload.get("exp")
+        exp_dt = datetime.fromtimestamp(float(exp_ts), tz=timezone.utc) if exp_ts else datetime.now(timezone.utc) + timedelta(minutes=10)
+        await revoke_token_jti(session_jti, exp_dt)
+
     # Revoke active sessions so existing sessions must re-authenticate with the new PIN
     await conn.execute(
         "UPDATE user_sessions SET is_active = FALSE, session_status = 'REVOKED' WHERE user_id = %s",
@@ -2140,22 +2267,27 @@ async def reset_secure_pin_endpoint(req: ResetSecurePinRequest, request: Request
             user_id,
             ip_address,
             {
-                "provider": "purpose_specific_email",
-                "purpose": PIN_RESET_PURPOSE,
+                "provider": "neon_auth",
+                "purpose": "sign-in",
                 "email": email_clean,
-                "status": "Secure PIN reset successfully",
+                "status": "Your Secure PIN has been reset successfully.",
             },
         ),
     )
     await conn.commit()
 
-    return {
-        "status": "SUCCESS",
-        "provider": "purpose_specific_email",
-        "purpose": PIN_RESET_PURPOSE,
-        "message": "Secure PIN reset successfully. Please sign in using your new 6-digit Secure PIN.",
-        "email": email_clean,
-    }
+    response = JSONResponse(
+        status_code=200,
+        content={
+            "status": "SUCCESS",
+            "provider": "neon_auth",
+            "purpose": "sign-in",
+            "message": "Your Secure PIN has been reset successfully.",
+            "email": email_clean,
+        },
+    )
+    response.delete_cookie(key=PIN_RESET_COOKIE_NAME, path="/")
+    return response
 
 
 @app.get("/api/auth/mfa-factors", tags=["Authentication"])
@@ -3505,9 +3637,11 @@ async def list_admin_sessions(
                 OR LOWER(COALESCE(u.name, '')) LIKE %s
                 OR LOWER(CAST(s.user_id AS TEXT)) LIKE %s
                 OR CAST(s.id AS TEXT) LIKE %s
+                OR LOWER(COALESCE(s.ip_address, '')) LIKE %s
+                OR LOWER(COALESCE(s.session_status, '')) LIKE %s
             )
         """
-        params.extend([q, q, q, q])
+        params.extend([q, q, q, q, q, q])
 
     params.append(safe_limit)
     res = await conn.execute(
@@ -3520,6 +3654,16 @@ async def list_admin_sessions(
         tuple(params),
     )
     rows = await res.fetchall()
+
+    def _calc_risk_level(score: float) -> str:
+        if score <= float(os.getenv("RISK_LOW_MAX", "29")):
+            return "LOW"
+        if score <= float(os.getenv("RISK_MEDIUM_MAX", "59")):
+            return "MEDIUM"
+        if score <= float(os.getenv("RISK_HIGH_MAX", "79")):
+            return "HIGH"
+        return "CRITICAL"
+
     return [
         {
             "session_id": int(r[0]),
@@ -3528,6 +3672,7 @@ async def list_admin_sessions(
             "user_name": str(r[3] or "Operator"),
             "trust_score": float(r[4] or 50.0),
             "risk_score": float(r[5] or 50.0),
+            "risk_level": _calc_risk_level(float(r[5] or 50.0)),
             "is_active": bool(r[6]),
             "step_up_required": bool(r[7]),
             "ip_address": str(r[8] or ""),
@@ -3860,6 +4005,7 @@ async def get_ai_monitoring_overview(
     avg_confidence = round(float(conf_row[0]), 2) if conf_row and conf_row[0] is not None else None
 
     eval_data = ml_trainer.get_evaluation_metrics()
+    model_summary = ml_trainer.get_model_status_summary()
     has_eval = isinstance(eval_data, dict) and bool(eval_data.get("best_model_metrics"))
     val_report_path = os.path.join(os.path.dirname(__file__), "..", "data", "processed", "dataset_validation_report.json")
     val_report: Dict[str, Any] = {}
@@ -3870,15 +4016,32 @@ async def get_ai_monitoring_overview(
         except Exception:
             val_report = {}
 
+    data_root = os.path.join(os.path.dirname(__file__), "..", "data")
+    can_train = os.path.exists(os.path.join(data_root, "raw", "CICIDS2017", "CICIDS2017.csv")) or (
+        os.path.exists(os.path.join(data_root, "train", "train.csv"))
+        and os.path.exists(os.path.join(data_root, "validation", "val.csv"))
+        and os.path.exists(os.path.join(data_root, "test", "test.csv"))
+    )
+
     best_model_name = eval_data.get("best_model") if has_eval else None
     best_metrics = eval_data.get("best_model_metrics", {}) if has_eval else {}
 
     return {
-        "status": "operational" if ml_trainer.network_model is not None else "model_unavailable",
+        "status": "operational" if model_summary["model_status"] == "trained" else model_summary["model_status"],
         "primary_model": f"{best_model_name or 'Network Classifier'} (CICIDS2017) + Behavioral Isolation Forest",
         "model_version": "XAI-IsolationForest-CICIDS2017-v3.0",
         "best_model": best_model_name,
-        "model_status": "trained_and_loaded" if ml_trainer.network_model is not None else "untrained",
+        "model_name": model_summary["model_name"],
+        "model_status": model_summary["model_status"],
+        "model_status_label": model_summary["model_status_label"],
+        "model_loading_status": model_summary["model_loading_status"],
+        "training_error": model_summary["training_error"],
+        "training_accuracy": model_summary["training_accuracy"],
+        "validation_accuracy": model_summary["validation_accuracy"],
+        "test_accuracy": model_summary["test_accuracy"],
+        "behavioral_model_loaded": model_summary["behavioral_model_loaded"],
+        "network_model_loaded": model_summary["network_model_loaded"],
+        "can_train": can_train,
         "dataset_name": eval_data.get("dataset") or val_report.get("dataset_name") or "CICIDS2017 (Cleaned / Unified Multi-Class Dataset)",
         "dataset_source": "Cleaned/Unified CICIDS2017-schema network flow CSV (data/raw/CICIDS2017/CICIDS2017.csv)",
         "dataset_provenance": eval_data.get("provenance_note") or val_report.get("provenance_note") or "Cleaned/Unified CICIDS2017 Dataset (data/raw/CICIDS2017/CICIDS2017.csv)",
@@ -3916,6 +4079,50 @@ async def get_ai_monitoring_overview(
         },
         "last_health_check": datetime.now(timezone.utc).isoformat()
     }
+
+
+@app.post("/api/admin/ai-monitoring/train", tags=["AI Monitoring"])
+async def trigger_ai_model_training(
+    admin: Dict[str, Any] = Depends(get_current_admin_user),
+):
+    """Trigger real asynchronous CICIDS2017 ML pipeline training and model reload."""
+    if ml_trainer.training_status == "training":
+        raise HTTPException(status_code=409, detail="Model training is already in progress.")
+
+    data_root = os.path.join(os.path.dirname(__file__), "..", "data")
+    has_data = os.path.exists(os.path.join(data_root, "raw", "CICIDS2017", "CICIDS2017.csv")) or (
+        os.path.exists(os.path.join(data_root, "train", "train.csv"))
+        and os.path.exists(os.path.join(data_root, "validation", "val.csv"))
+        and os.path.exists(os.path.join(data_root, "test", "test.csv"))
+    )
+    if not has_data:
+        ml_trainer.training_status = "training_failed"
+        ml_trainer.training_error = "Configured CICIDS2017 dataset or train/validation/test CSV splits not found on server."
+        raise HTTPException(status_code=400, detail=ml_trainer.training_error)
+
+    ml_trainer.training_status = "training"
+    ml_trainer.training_error = None
+    ml_trainer.model_loading_status = "Training 17-class CICIDS2017 classifiers in background..."
+
+    async def _bg_train():
+        ml_trainer.training_status = "untrained"
+        await asyncio.to_thread(ml_trainer.run_training_pipeline)
+
+    asyncio.create_task(_bg_train())
+    return {
+        "status": "training",
+        "model_status": "training",
+        "model_status_label": "Training",
+        "message": "ML model training started on CICIDS2017 dataset.",
+    }
+
+
+@app.post("/api/admin/ai-monitoring/reload", tags=["AI Monitoring"])
+async def reload_ai_models(
+    admin: Dict[str, Any] = Depends(get_current_admin_user),
+):
+    """Reload trained ML artifacts from disk and report verified loading state."""
+    return ml_trainer.reload_models()
 
 
 @app.get("/api/admin/ai-monitoring/events", tags=["AI Monitoring"])

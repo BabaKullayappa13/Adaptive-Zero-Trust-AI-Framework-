@@ -325,7 +325,7 @@ async def test_jwt_expiration_and_tamper_rejected():
 
 @pytest.mark.asyncio
 async def test_unconfigured_smtp_and_neon_auth_fail_honestly():
-    """Verify forgot-secure-pin fails 503 on missing SMTP and forgot-password fails 503 when NEON_AUTH_URL is unset."""
+    """Verify both forgot-password and forgot-secure-pin require NEON_AUTH_URL (never Resend/SMTP)."""
     await db_manager.initialize()
     transport = httpx.ASGITransport(app=app)
     with patch("main.email_service_configured", return_value=False), patch("main.NEON_AUTH_URL", ""):
@@ -336,12 +336,12 @@ async def test_unconfigured_smtp_and_neon_auth_fail_honestly():
 
             r_pin = await client.post("/api/auth/forgot-secure-pin", json={"email": "nobody@example.com"})
             assert r_pin.status_code == 503
-            assert "SMTP" in r_pin.json()["detail"]
+            assert "neon auth" in r_pin.json()["detail"].lower()
 
 
 @pytest.mark.asyncio
 async def test_live_neon_auth_password_reset_otp_endpoints():
-    """[LIVE NEON AUTH] Verify /api/auth/forgot-password dispatches to Neon Auth Email OTP and /verify-reset-otp rejects invalid OTP."""
+    """[LIVE NEON AUTH] Verify forgot-password & forgot-secure-pin dispatch Neon Auth OTPs and reject invalid OTPs."""
     await db_manager.initialize()
     transport = httpx.ASGITransport(app=app)
     probe_email = f"live_otp_probe_{uuid.uuid4().hex[:8]}@example.com"
@@ -356,7 +356,25 @@ async def test_live_neon_auth_password_reset_otp_endpoints():
         assert r_bad.status_code == 400
         assert "invalid" in r_bad.json()["detail"].lower()
 
+        # Verify Secure PIN Reset does not require SMTP/Resend and validates bad Sign-In OTP via Neon Auth
+        with patch("main.email_service_configured", return_value=False):
+            r_pin_req = await client.post("/api/auth/forgot-secure-pin", json={"email": probe_email})
+            assert r_pin_req.status_code == 200, r_pin_req.text
+            pin_data = r_pin_req.json()
+            assert pin_data["provider"] == "neon_auth"
+            assert pin_data["message"] == "Verification code sent to your registered email."
+
+        r_pin_bad = await client.post(
+            "/api/auth/verify-secure-pin-otp", json={"email": probe_email, "otp": "000000"}
+        )
+        assert r_pin_bad.status_code == 400
+        assert r_pin_bad.json()["detail"] == "Invalid verification code. Please try again."
+
     async with db_manager.get_connection() as conn:
+        await conn.execute(
+            "DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s OR bucket_key LIKE %s",
+            ("forgot_pin:%", "reset_pin:%"),
+        )
         await conn.execute(
             "DELETE FROM audit_logs WHERE action_type = 'PASSWORD_RESET_OTP_REQUESTED' AND CAST(details AS TEXT) LIKE %s",
             (f"%{probe_email}%",),

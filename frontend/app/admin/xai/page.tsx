@@ -1,17 +1,45 @@
 'use client'
 
 import { useEffect, useState, useCallback } from 'react'
-import { BrainCircuit, Cpu, Database, RefreshCw, ShieldCheck } from 'lucide-react'
+import { BrainCircuit, Cpu, Database, Play, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import AdminHeader from '@/components/admin/admin-header'
 import AdminSessionGuard from '@/components/admin-session-guard'
 import AdminSidebar from '@/components/admin/admin-sidebar'
 import { apiClient, getApiErrorMessage } from '@/lib/api'
 import { formatTimestampIST } from '@/lib/date-utils'
 
+const MODEL_STATUS_STYLES: Record<string, { label: string; badge: string }> = {
+  trained: {
+    label: 'Trained',
+    badge: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
+  },
+  trained_and_loaded: {
+    label: 'Trained',
+    badge: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
+  },
+  training: {
+    label: 'Training',
+    badge: 'border-cyan-400/30 bg-cyan-400/10 text-cyan-300',
+  },
+  untrained: {
+    label: 'Untrained',
+    badge: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
+  },
+  training_failed: {
+    label: 'Training Failed',
+    badge: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
+  },
+  model_unavailable: {
+    label: 'Model Unavailable',
+    badge: 'border-orange-500/30 bg-orange-500/10 text-orange-300',
+  },
+}
+
 export default function AdminXAIPage() {
   const [xaiData, setXaiData] = useState<any>(null)
   const [aiOverview, setAiOverview] = useState<any>(null)
   const [loading, setLoading] = useState(false)
+  const [startingTrain, setStartingTrain] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const fetchXAI = useCallback(async () => {
@@ -58,12 +86,39 @@ export default function AdminXAIPage() {
     void fetchXAI()
   }, [fetchXAI])
 
+  useEffect(() => {
+    if (aiOverview?.model_status !== 'training') return
+    const timer = window.setInterval(() => {
+      void fetchXAI()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [aiOverview?.model_status, fetchXAI])
+
+  const handleTrainModels = async () => {
+    if (startingTrain || aiOverview?.model_status === 'training') return
+    setStartingTrain(true)
+    setError(null)
+    try {
+      await apiClient.trainAIModels()
+      await fetchXAI()
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Failed to initiate AI model training pipeline.'))
+    } finally {
+      setStartingTrain(false)
+    }
+  }
+
   const evalMetrics = aiOverview?.model_evaluation_metrics || {}
   const binaryMetrics = evalMetrics?.binary_detection || {}
   const labelDist: Record<string, number> = aiOverview?.label_distribution || {}
   const extendedSet = new Set<string>(aiOverview?.extended_2026_categories || [])
   const maxDistCount = Math.max(1, ...Object.values(labelDist).map((v) => Number(v) || 0))
   const benchmarks = aiOverview?.model_benchmarks || {}
+  const rawStatusKey = String(aiOverview?.model_status || 'untrained').toLowerCase()
+  const statusMeta = MODEL_STATUS_STYLES[rawStatusKey] || MODEL_STATUS_STYLES.untrained
+  const statusLabel = aiOverview?.model_status_label || statusMeta.label
+  const trainAcc = aiOverview?.training_accuracy ?? evalMetrics?.training_accuracy
+  const valAcc = aiOverview?.validation_accuracy ?? evalMetrics?.validation_accuracy
 
   return (
     <>
@@ -120,18 +175,74 @@ export default function AdminXAIPage() {
                       Source File: {aiOverview.dataset_source} · SHA-256: {aiOverview.dataset_sha256 ? `${String(aiOverview.dataset_sha256).slice(0, 16)}...` : 'Unavailable'}
                     </p>
                   </div>
-                  <div className="flex flex-col items-end gap-1.5 text-xs">
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold ${
-                      aiOverview.model_status === 'trained_and_loaded'
-                        ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-                        : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
-                    }`}>
-                      <ShieldCheck className="size-3.5" />
-                      Model Status: {aiOverview.model_status === 'trained_and_loaded' ? 'Trained & Loaded' : 'Untrained'}
-                    </span>
+                  <div className="flex flex-col items-end gap-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold whitespace-nowrap ${statusMeta.badge}`}>
+                        {rawStatusKey === 'trained' || rawStatusKey === 'trained_and_loaded' ? (
+                          <ShieldCheck className="size-3.5" />
+                        ) : (
+                          <ShieldAlert className="size-3.5" />
+                        )}
+                        Model Status: {statusLabel}
+                      </span>
+                      {aiOverview.can_train && (
+                        <button
+                          type="button"
+                          onClick={() => void handleTrainModels()}
+                          disabled={startingTrain || rawStatusKey === 'training'}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-xs font-semibold text-cyan-200 hover:bg-cyan-400/20 transition disabled:opacity-50"
+                        >
+                          <Play className="size-3" />
+                          {rawStatusKey === 'training' ? 'Training...' : rawStatusKey === 'trained' ? 'Retrain Model' : 'Train Model'}
+                        </button>
+                      )}
+                    </div>
                     <span className="text-[11px] font-mono text-slate-400">
                       Last Trained: {aiOverview.last_trained_at ? formatTimestampIST(aiOverview.last_trained_at) : 'Unavailable'}
                     </span>
+                    <span className="text-[11px] font-mono text-slate-400 text-right">
+                      Loading Status: {aiOverview.model_loading_status || 'Unavailable'}
+                    </span>
+                    {aiOverview.training_error && (
+                      <span className="text-[11px] font-mono text-rose-300 text-right">
+                        Error: {aiOverview.training_error}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Model Health & Accuracy Metadata Strip */}
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Model Name</p>
+                    <p className="mt-1.5 font-mono text-sm font-bold text-slate-100">
+                      {aiOverview.model_name || aiOverview.best_model || 'Unavailable'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">Version: {aiOverview.model_version}</p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Training Accuracy</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-cyan-300">
+                      {trainAcc != null ? `${trainAcc}%` : 'Unavailable'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Train Split ({Number(aiOverview.training_sample_count || 0).toLocaleString()} flows)
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Validation Accuracy</p>
+                    <p className="mt-1.5 font-mono text-xl font-bold text-violet-300">
+                      {valAcc != null ? `${valAcc}%` : 'Unavailable'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Val Split ({Number(aiOverview.validation_sample_count || 0).toLocaleString()} flows)
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
+                    <p className="eyebrow">Model Loading Status</p>
+                    <p className="mt-1.5 font-mono text-xs font-semibold text-emerald-300 leading-relaxed">
+                      {aiOverview.model_loading_status || 'Unavailable'}
+                    </p>
                   </div>
                 </div>
 

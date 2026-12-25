@@ -194,8 +194,12 @@ class MLBasePaperBenchmark:
             n_jobs=-1,
         )
         model_rf.fit(X_train, y_train)
-        self.evaluate_model(model_rf, X_val, y_val, "Random Forest (Val)")
+        rf_train_acc = round(float(accuracy_score(y_train, model_rf.predict(X_train))) * 100.0, 2)
+        rf_val_metrics = self.evaluate_model(model_rf, X_val, y_val, "Random Forest (Val)")
         rf_test_metrics = self.evaluate_model(model_rf, X_test, y_test, "Random Forest (Test)")
+        rf_test_metrics["training_accuracy"] = rf_train_acc
+        rf_test_metrics["validation_accuracy"] = rf_val_metrics["accuracy"]
+        rf_test_metrics["test_accuracy"] = rf_test_metrics["accuracy"]
         joblib.dump(model_rf, self.models_dir / "model_rf.joblib")
 
         print("\n[MLBenchmark] Training Model 2: Support Vector Machine (Modified Huber, balanced)...")
@@ -210,8 +214,12 @@ class MLBasePaperBenchmark:
             n_jobs=-1,
         )
         model_svm.fit(X_train, y_train)
-        self.evaluate_model(model_svm, X_val, y_val, "SVM (Val)")
+        svm_train_acc = round(float(accuracy_score(y_train, model_svm.predict(X_train))) * 100.0, 2)
+        svm_val_metrics = self.evaluate_model(model_svm, X_val, y_val, "SVM (Val)")
         svm_test_metrics = self.evaluate_model(model_svm, X_test, y_test, "SVM (Test)")
+        svm_test_metrics["training_accuracy"] = svm_train_acc
+        svm_test_metrics["validation_accuracy"] = svm_val_metrics["accuracy"]
+        svm_test_metrics["test_accuracy"] = svm_test_metrics["accuracy"]
         joblib.dump(model_svm, self.models_dir / "model_svm.joblib")
 
         print("\n[MLBenchmark] Training Model 3: Gradient Boosting (HistGradientBoosting, balanced)...")
@@ -223,8 +231,12 @@ class MLBasePaperBenchmark:
             random_state=42,
         )
         model_gb.fit(X_train, y_train)
-        self.evaluate_model(model_gb, X_val, y_val, "Gradient Boosting (Val)")
+        gb_train_acc = round(float(accuracy_score(y_train, model_gb.predict(X_train))) * 100.0, 2)
+        gb_val_metrics = self.evaluate_model(model_gb, X_val, y_val, "Gradient Boosting (Val)")
         gb_test_metrics = self.evaluate_model(model_gb, X_test, y_test, "Gradient Boosting (Test)")
+        gb_test_metrics["training_accuracy"] = gb_train_acc
+        gb_test_metrics["validation_accuracy"] = gb_val_metrics["accuracy"]
+        gb_test_metrics["test_accuracy"] = gb_test_metrics["accuracy"]
         joblib.dump(model_gb, self.models_dir / "model_gb.joblib")
 
         models_eval = {
@@ -295,6 +307,9 @@ class MLBasePaperBenchmark:
             "extended_2026_categories": val_report.get("extended_2026_categories", []),
             "label_distribution": val_report.get("label_distribution", {}),
             "best_model": best_model_name,
+            "training_accuracy": best_metrics.get("training_accuracy"),
+            "validation_accuracy": best_metrics.get("validation_accuracy"),
+            "test_accuracy": best_metrics.get("test_accuracy"),
             "model_benchmarks": models_eval,
             "best_model_metrics": best_metrics,
             "feature_importances": feature_importances,

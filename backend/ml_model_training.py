@@ -58,6 +58,9 @@ class MLModelTrainer:
         self.network_features_meta: Optional[Dict[str, Any]] = None
 
         self.is_trained = False
+        self.training_status: str = "untrained"
+        self.training_error: Optional[str] = None
+        self.model_loading_status: str = "Not initialized"
         self._initialize_models()
 
     def _initialize_models(self):
@@ -66,31 +69,147 @@ class MLModelTrainer:
         self._load_or_train_behavioral_model()
 
     def _load_network_threat_model(self):
-        """Load trained 17-class CICIDS2017 classifier and preprocessing artifacts."""
+        """Load trained 17-class CICIDS2017 classifier and preprocessing artifacts with explicit health state."""
+        best_model_path = self.model_dir / "best_model.joblib"
+        imputer_path = self.model_dir / "imputer.joblib"
+        scaler_path = self.model_dir / "scaler.joblib"
+        rfe_path = self.model_dir / "rfe.joblib"
+        le_path = self.model_dir / "label_encoder.joblib"
+        meta_path = self.model_dir / "selected_features.json"
+
+        self.network_model = None
+        self.network_imputer = None
+        self.network_scaler = None
+        self.network_rfe = None
+        self.network_label_encoder = None
+        self.network_features_meta = None
+
+        if not best_model_path.exists():
+            if self.training_status not in ("training", "training_failed"):
+                self.training_status = "untrained"
+            self.model_loading_status = "Untrained: best_model.joblib artifact not found on disk"
+            return
+
+        missing_preprocessors = [
+            p.name for p in (scaler_path, rfe_path) if not p.exists()
+        ]
+        if missing_preprocessors:
+            self.training_status = "model_unavailable"
+            self.model_loading_status = (
+                f"Artifact incomplete: missing {', '.join(missing_preprocessors)}"
+            )
+            return
+
         try:
-            best_model_path = self.model_dir / "best_model.joblib"
-            imputer_path = self.model_dir / "imputer.joblib"
-            scaler_path = self.model_dir / "scaler.joblib"
-            rfe_path = self.model_dir / "rfe.joblib"
-            le_path = self.model_dir / "label_encoder.joblib"
-            meta_path = self.model_dir / "selected_features.json"
+            self.network_model = joblib.load(best_model_path)
+            self.network_scaler = joblib.load(scaler_path)
+            self.network_rfe = joblib.load(rfe_path)
+            if imputer_path.exists():
+                self.network_imputer = joblib.load(imputer_path)
+            if le_path.exists():
+                self.network_label_encoder = joblib.load(le_path)
 
-            if best_model_path.exists() and scaler_path.exists() and rfe_path.exists():
-                self.network_model = joblib.load(best_model_path)
-                self.network_scaler = joblib.load(scaler_path)
-                self.network_rfe = joblib.load(rfe_path)
-                if imputer_path.exists():
-                    self.network_imputer = joblib.load(imputer_path)
-                if le_path.exists():
-                    self.network_label_encoder = joblib.load(le_path)
+            if meta_path.exists():
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    self.network_features_meta = json.load(f)
 
-                if meta_path.exists():
-                    with open(meta_path, "r", encoding="utf-8") as f:
-                        self.network_features_meta = json.load(f)
-
-                print(f"[MLModelTrainer] Loaded trained 17-class CICIDS2017 classifier: {best_model_path.name}")
+            self.training_status = "trained"
+            self.training_error = None
+            self.model_loading_status = (
+                f"Loaded & Verified ({type(self.network_model).__name__} + Scaler + RFE)"
+            )
+            print(f"[MLModelTrainer] Loaded trained 17-class CICIDS2017 classifier: {best_model_path.name}")
         except Exception as e:
+            self.network_model = None
+            self.training_status = "model_unavailable"
+            self.model_loading_status = f"Failed to load model artifacts: {e}"
             print(f"[MLModelTrainer] Notice: Could not load network threat model: {e}")
+
+    def reload_models(self) -> Dict[str, Any]:
+        """Reload persisted network and behavioral models from disk and return current status summary."""
+        self._load_network_threat_model()
+        if self.behavioral_model is None or self.behavioral_scaler is None:
+            self._load_or_train_behavioral_model()
+        return self.get_model_status_summary()
+
+    def run_training_pipeline(self) -> Dict[str, Any]:
+        """Execute real dataset preprocessing (if splits missing) and model training/benchmarking."""
+        if self.training_status == "training":
+            return {"status": "training", "message": "Model training is already in progress."}
+
+        self.training_status = "training"
+        self.training_error = None
+        self.model_loading_status = "Training 17-class CICIDS2017 classifiers..."
+        try:
+            from ml_dataset_pipeline import MLDatasetPipeline
+            from ml_base_paper_models import MLBasePaperBenchmark
+
+            project_root = Path(__file__).resolve().parent.parent
+            data_root = project_root / "data"
+            train_csv = data_root / "train" / "train.csv"
+            val_csv = data_root / "validation" / "val.csv"
+            test_csv = data_root / "test" / "test.csv"
+            if not (train_csv.exists() and val_csv.exists() and test_csv.exists()):
+                pipeline = MLDatasetPipeline(data_root=str(data_root), models_dir=str(self.model_dir))
+                pipeline.run()
+
+            benchmark = MLBasePaperBenchmark(data_root=str(data_root), models_dir=str(self.model_dir))
+            benchmark.train_all_models()
+            self._load_network_threat_model()
+            if self.behavioral_model is None or self.behavioral_scaler is None:
+                self.train_anomaly_detector(contamination=0.1)
+            return self.get_model_status_summary()
+        except Exception as exc:
+            self.training_status = "training_failed"
+            self.training_error = str(exc)
+            self.model_loading_status = f"Training failed: {exc}"
+            return self.get_model_status_summary()
+
+    def get_model_status_summary(self) -> Dict[str, Any]:
+        """Return authoritative model status and evaluation summary across the 5 canonical states."""
+        eval_data = self.get_evaluation_metrics()
+        has_eval = isinstance(eval_data, dict) and bool(eval_data.get("best_model_metrics"))
+        best_metrics = eval_data.get("best_model_metrics", {}) if has_eval else {}
+
+        if self.training_status == "training":
+            status_code = "training"
+        elif self.training_status == "training_failed":
+            status_code = "training_failed"
+        elif self.network_model is not None and self.network_scaler is not None and self.network_rfe is not None:
+            status_code = "trained"
+        elif (self.model_dir / "best_model.joblib").exists():
+            status_code = "model_unavailable"
+        else:
+            status_code = "untrained"
+
+        status_labels = {
+            "trained": "Trained",
+            "training": "Training",
+            "untrained": "Untrained",
+            "training_failed": "Training Failed",
+            "model_unavailable": "Model Unavailable",
+        }
+        best_name = eval_data.get("best_model") if has_eval else None
+        model_display_name = (
+            f"{best_name} (HistGradientBoosting 17-Class)"
+            if best_name == "Gradient Boosting"
+            else (best_name or (type(self.network_model).__name__ if self.network_model is not None else "Not Loaded"))
+        )
+
+        return {
+            "model_status": status_code,
+            "model_status_label": status_labels[status_code],
+            "model_loading_status": self.model_loading_status,
+            "model_name": model_display_name,
+            "dataset_name": eval_data.get("dataset") if isinstance(eval_data, dict) else None,
+            "last_training_date": eval_data.get("evaluation_timestamp") if has_eval else None,
+            "training_accuracy": eval_data.get("training_accuracy") if has_eval else best_metrics.get("training_accuracy"),
+            "validation_accuracy": eval_data.get("validation_accuracy") if has_eval else best_metrics.get("validation_accuracy"),
+            "test_accuracy": eval_data.get("test_accuracy") or best_metrics.get("accuracy") if has_eval else None,
+            "training_error": self.training_error,
+            "behavioral_model_loaded": bool(self.behavioral_model is not None and self.behavioral_scaler is not None),
+            "network_model_loaded": bool(self.network_model is not None),
+        }
 
     def _load_or_train_behavioral_model(self):
         """Load latest behavioral Isolation Forest model or train on startup"""
