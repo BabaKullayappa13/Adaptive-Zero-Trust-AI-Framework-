@@ -76,8 +76,10 @@ Where:
 $$T = \max\left(0, \, 100 - R\right)$$
 
 - **$T \ge 75$ (High Trust / Low Risk):** Immediate access granted with silent continuous telemetry sampling.
-- **$40 \le T < 75$ (Medium Trust / Elevated Risk):** Resource access throttled; Step-Up MFA (Secret PIN or TOTP) challenged.
+- **$40 \le T < 75$ (Medium Trust / Elevated Risk):** Resource access throttled; Step-Up MFA via 6-digit Secure PIN required.
 - **$T < 40$ (Low Trust / Critical Risk):** Session immediately locked or terminated; security incident logged to `audit_logs`.
+
+> **Equation & Model Sync:** For the exact production equations implemented in `backend/trust_risk_engine.py`, `ALLOW`/`CHALLENGE`/`DENY` zone thresholds (`tau_private=40`, `tau_public=60`, `DENY >= 80`), and the Phase II 17-class `CICIDS2017` Optuna Soft-Voting Ensemble (`96.72%`), see [docs/ZERO_TRUST_SECURITY.md](docs/ZERO_TRUST_SECURITY.md) and [docs/AI_ML_DOCUMENTATION.md](docs/AI_ML_DOCUMENTATION.md).
 
 ---
 

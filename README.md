@@ -1,478 +1,68 @@
-# Adaptive Zero Trust-AI Framework for Continuous Multi-Factor Authentication
+# Adaptive Zero Trust-AI Framework for Continuous Multi-Factor Authentication in Hybrid Cloud Security
 
-An enterprise-grade security platform combining **zero trust architecture**, **continuous authentication**, and **AI-powered risk detection** to provide adaptive, behavior-based access control with real-time threat assessment.
+An enterprise-oriented, NIST SP 800-207 and Gartner CARTA-aligned full-stack security framework combining **continuous behavioral authentication**, **AI/ML intrusion detection**, **adaptive 6-digit Secure PIN & Neon Auth OTP identity verification**, and **server-enforced HTTP 423 session locking**.
 
-## 🎯 Overview
-
-This framework implements a next-generation authentication and authorization system that moves beyond traditional perimeter security to provide:
-
-- **Continuous Authentication**: Real-time trust scoring based on behavioral analytics
-- **AI-Powered Risk Detection**: Machine learning models detect anomalies using Isolation Forest and behavioral patterns
-- **Zero Trust Architecture**: Never trust, always verify - every access request is evaluated against comprehensive policies
-- **Explainable AI (XAI)**: SHAP values explain which factors contribute to risk assessments
-- **Multi-Factor Authentication**: TOTP-based MFA with adaptive challenges based on risk level
-- **Comprehensive Audit Logging**: Full compliance trail of all security events
-
-## 🏗️ Architecture
-
-### Multi-Service Stack
-
-```
-Zero Trust AI Framework
-├── Frontend (Next.js 14)
-│   ├── Authentication Pages (Login, Register, MFA)
-│   ├── Dashboard (Real-time monitoring)
-│   ├── Security Settings (MFA, device management)
-│   ├── Policy Management (Create, edit, enforce policies)
-│   └── Audit Logs & Analytics
-│
-├── Backend (FastAPI + Python)
-│   ├── Authentication Service (JWT, OAuth, MFA)
-│   ├── Trust Scoring Engine (Behavioral analysis)
-│   ├── ML/AI Models (Anomaly detection, risk classification)
-│   ├── Policy Engine (ABAC, time-based, geographic rules)
-│   └── Audit & Compliance System
-│
-└── Database (PostgreSQL via Neon)
-    ├── Users & Sessions
-    ├── Trust Scores & Behavioral Data
-    ├── Risk Events & Anomalies
-    ├── Access Policies & Rules
-    └── Audit Logs
-```
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-- Node.js 18+ (Frontend)
-- Python 3.11+ (Backend)
-- PostgreSQL database (Neon integration already configured)
-- npm/pnpm or pip package manager
-
-### Installation
-
-1. **Clone & Setup**
-```bash
-git clone <repository>
-cd zero-trust-ai-framework
-```
-
-2. **Install Frontend Dependencies**
-```bash
-cd frontend
-pnpm install
-```
-
-3. **Install Backend Dependencies**
-```bash
-cd ../backend
-pip install -r requirements.txt  # if available
-# Or install packages individually:
-pip install fastapi uvicorn psycopg pydantic PyJWT passlib pyotp numpy scikit-learn pandas
-```
-
-4. **Environment Variables**
-The following are auto-provisioned via Neon integration:
-- `DATABASE_URL` - PostgreSQL connection string
-- `PGHOST`, `PGUSER`, `PGPASSWORD` - Database credentials
-
-Additional required variables:
-- `SECRET_KEY` - JWT signing key (generate: `openssl rand -base64 32`)
-- `BETTER_AUTH_SECRET` - Authentication secret (generate: `openssl rand -base64 32`)
-
-### Development
-
-**Start both services:**
-```bash
-# From root directory
-vercel dev
-```
-
-This starts:
-- Backend: http://localhost:8000 (FastAPI)
-- Frontend: http://localhost:3000 (Next.js)
-
-**Backend only:**
-```bash
-cd backend
-python -m uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
-
-**Frontend only:**
-```bash
-cd frontend
-pnpm dev
-```
-
-## 📋 Database Schema
-
-### Core Tables
-
-**users**
-- User accounts with encrypted passwords and MFA settings
-- Tracks login history and account metadata
-
-**auth_sessions**
-- Active authentication sessions with device fingerprinting
-- IP address and user agent tracking for anomaly detection
-
-**trust_scores**
-- Real-time trust score calculations (0-100)
-- Behavioral factors and risk indicators
-- Historical trust data for trend analysis
-
-**risk_events**
-- Detected anomalies and security incidents
-- Risk score, classification, and SHAP explanations
-- Context data for incident investigation
-
-**devices**
-- Registered devices with fingerprints
-- Trust status and last used timestamps
-- Device name and metadata
-
-**access_policies**
-- Zero Trust policy definitions
-- Rules for different access scenarios
-- ABAC (Attribute-Based Access Control) conditions
-
-**audit_logs**
-- Complete audit trail of all system events
-- Action type, result, IP address, and user
-- Detailed context for compliance investigations
-
-## 🤖 ML/AI Components
-
-### Anomaly Detection
-- **Algorithm**: Isolation Forest
-- **Features**: Login hour, device count, failed attempts, session duration, geographic distance, device trust, velocity, request count
-- **Training Data**: CICIDS2026 dataset patterns
-- **Output**: Anomaly score (0-1)
-
-### Trust Scoring
-- **Weighted Factors**:
-  - Device Trust: 25%
-  - Behavioral Score: 30%
-  - Geographic Anomaly: 20%
-  - Temporal Anomaly: 15%
-  - Authentication Strength: 10%
-- **Range**: 0-100 (higher = more trustworthy)
-- **Thresholds**:
-  - 80-100: LOW risk (ALLOW)
-  - 60-79: MEDIUM risk (REQUIRE_MFA)
-  - 0-59: HIGH risk (BLOCK)
-
-### Explainability (SHAP)
-Each risk event includes SHAP feature importance values showing which factors contributed most to the risk assessment, enabling security teams to understand and respond to threats intelligently.
-
-## 🔐 Authentication Flow
-
-### Registration
-1. User provides email and password (8+ chars)
-2. Password hashed with bcrypt
-3. User account created in database
-4. Confirmation email sent (optional in demo)
-
-### Login
-1. User provides email and password
-2. Password verified against hash
-3. JWT tokens generated (access + refresh)
-4. Session created with device fingerprinting
-5. Trust score calculated
-6. Risk assessment performed
-7. MFA challenge if risk > MEDIUM threshold
-
-### MFA Setup
-1. Generate TOTP secret with PyOTP
-2. Display QR code for authenticator app
-3. User scans with Google Authenticator, Authy, etc.
-4. User enters 6-digit code to verify
-5. MFA enabled on account
-
-## 📊 Dashboard Features
-
-### Real-Time Monitoring
-- **Trust Score Card**: Circular progress indicator with risk level
-- **Risk Events**: Recent anomalies with explanations
-- **Audit Logs**: Complete action history
-
-### Analytics
-- **Trust Score Trend**: 24-hour historical data
-- **Risk Distribution**: Low/Medium/High breakdown
-- **Authentication Methods**: Usage statistics
-
-### Security Settings
-- Password management
-- MFA configuration
-- API key management
-- Trusted devices list
-- Active sessions monitoring
-
-### Policy Management
-- Create behavioral rules
-- Geographic restrictions
-- Time-based access controls
-- Device trust policies
-- Real-time enforcement
-
-## 🔌 API Endpoints
-
-### Authentication
-- `POST /api/auth/register` - User registration
-- `POST /api/auth/login` - User login (returns JWT tokens)
-- `POST /api/auth/mfa/setup` - Generate MFA secret
-- `POST /api/auth/mfa/verify` - Verify TOTP code and enable MFA
-
-### Trust & Risk
-- `GET /api/trust/score/{user_id}` - Get current trust score
-- `POST /api/risk/detect` - Detect anomalies in session
-- `GET /api/audit/logs/{user_id}` - Get user's audit log
-
-### Health
-- `GET /api/health` - Backend health check
-
-## 🎨 Frontend Structure
-
-```
-frontend/
-├── app/
-│   ├── page.tsx                    # Landing page
-│   ├── layout.tsx                  # Root layout
-│   ├── globals.css                 # Global styles
-│   ├── auth/
-│   │   ├── login/page.tsx
-│   │   ├── register/page.tsx
-│   │   └── mfa/
-│   │       └── setup/page.tsx
-│   ├── dashboard/page.tsx          # Main dashboard
-│   ├── security/page.tsx           # Security settings
-│   └── policies/page.tsx           # Policy management
-├── components/
-│   ├── navbar.tsx                  # Navigation bar
-│   └── dashboard/
-│       ├── trust-score-card.tsx    # Trust visualization
-│       ├── risk-events-list.tsx    # Risk incidents
-│       ├── audit-logs-table.tsx    # Activity log
-│       └── charts.tsx              # Analytics charts
-├── lib/
-│   ├── api.ts                      # API client
-│   └── auth-store.ts               # Zustand auth state
-├── next.config.mjs                 # Next.js configuration
-├── tailwind.config.ts              # Tailwind theming
-└── package.json
-
-```
-
-## 🖼️ Design System
-
-### Color Palette
-- **Background**: #0f172a (dark blue)
-- **Primary**: #3b82f6 (blue - actions)
-- **Secondary**: #8b5cf6 (purple - alternative)
-- **Success**: #10b981 (green - low risk)
-- **Warning**: #f59e0b (amber - medium risk)
-- **Danger**: #ef4444 (red - high risk)
-- **Card**: #1e293b (card background)
-
-### Typography
-- **Font**: Inter (system-ui fallback)
-- **Headings**: Bold, leading-tight
-- **Body**: Regular weight, leading-relaxed
-
-### Components
-- Card-based layout with hover states
-- Tailwind CSS utility classes
-- Recharts for data visualization
-- Lucide icons for UI elements
-
-## 🔄 Data Flow
-
-### Authentication & Trust Scoring
-```
-User Login
-  ↓
-Email/Password Verification
-  ↓
-JWT Token Generation
-  ↓
-Session Creation + Device Fingerprinting
-  ↓
-Behavioral Analysis
-  ↓
-Trust Score Calculation (ML Model)
-  ↓
-Risk Assessment
-  ↓
-Policy Evaluation
-  ↓
-MFA Challenge (if needed)
-  ↓
-Access Decision (ALLOW/REQUIRE_MFA/BLOCK)
-```
-
-### Anomaly Detection
-```
-Session Event
-  ↓
-Feature Extraction
-  ↓
-Isolation Forest Model
-  ↓
-Anomaly Score Calculation
-  ↓
-Risk Factor Identification
-  ↓
-SHAP Explainability
-  ↓
-Risk Event Creation
-  ↓
-Policy Enforcement
-```
-
-## 📈 Performance Optimizations
-
-- **Frontend**: Static generation with ISR, code splitting
-- **Backend**: Async/await with FastAPI, connection pooling
-- **Database**: Indexed queries, prepared statements
-- **ML Models**: Pre-trained, cached in memory
-- **Caching**: SWR for client-side data caching
-
-## 🔒 Security Best Practices
-
-1. **Password Security**
-   - Bcrypt hashing with salt rounds
-   - 8+ character minimum requirement
-   - Secure password comparison
-
-2. **Token Management**
-   - JWT with HMAC-SHA256
-   - Expiring access tokens (1 hour)
-   - Refresh token rotation
-   - HttpOnly cookies (in production)
-
-3. **Database Security**
-   - Parameterized queries (SQL injection prevention)
-   - Per-user data scoping
-   - Audit logging of all changes
-
-4. **API Security**
-   - CORS configuration
-   - Rate limiting (recommended)
-   - Input validation and sanitization
-   - HTTPS enforcement (production)
-
-5. **Infrastructure**
-   - Environment variable encryption
-   - Database connection pooling
-   - Secure secret management
-
-## 📝 Deployment
-
-### Vercel Deployment
-
-The project is configured for Vercel's experimental services:
-
-```bash
-# Deploy
-vercel deploy
-
-# Or via GitHub with automatic deploys
-git push origin main
-```
-
-The `vercel.json` configures:
-- FastAPI backend at `/api`
-- Next.js frontend at `/`
-- Environment variables from Neon integration
-
-### Environment Setup (Production)
-
-1. **Vercel Project Settings**:
-   ```
-   Settings → Environment Variables
-   - DATABASE_URL: (from Neon integration)
-   - SECRET_KEY: (generate new key)
-   - BETTER_AUTH_SECRET: (generate new key)
-   ```
-
-2. **Database**:
-   - Neon PostgreSQL automatically provisioned
-   - SSL connections required
-   - Automatic backups enabled
-
-3. **Build**:
-   ```bash
-   vercel build          # Build all services
-   vercel start          # Start production server
-   ```
-
-## 🧪 Testing
-
-### Backend Tests
-```bash
-cd backend
-pytest tests/            # Run test suite
-pytest tests/test_auth.py -v  # Run specific tests
-```
-
-### Frontend Tests
-```bash
-cd frontend
-pnpm test               # Run Jest tests
-pnpm test:e2e          # Run Playwright E2E tests
-```
-
-## 📚 Documentation
-
-- **API Docs**: http://localhost:8000/docs (FastAPI Swagger UI)
-- **Design Decisions**: See `/docs/ARCHITECTURE.md`
-- **ML Models**: See `/docs/ML_MODELS.md`
-- **Deployment**: See `/docs/DEPLOYMENT.md`
-
-## 🤝 Contributing
-
-1. Create feature branch: `git checkout -b feature/amazing-feature`
-2. Commit changes: `git commit -m 'Add amazing feature'`
-3. Push to branch: `git push origin feature/amazing-feature`
-4. Open pull request
-
-## 📄 License
-
-Proprietary - Enterprise Security Framework
-
-## 💬 Support
-
-For issues, feature requests, or questions:
-1. Check existing issues
-2. Create detailed issue with reproduction steps
-3. Contact security team for sensitive issues
-
-## 🎓 Learning Resources
-
-- **Zero Trust**: https://www.nist.gov/publications/zero-trust-architecture
-- **FastAPI**: https://fastapi.tiangolo.com
-- **Next.js**: https://nextjs.org/docs
-- **ML Security**: https://www.owasp.org/index.php/Machine_Learning
-- **SHAP**: https://shap.readthedocs.io
+> **Major Project Report & Research Outputs:**  
+> The preserved 83-page major project report ([Adaptive_Zero_Trust_AI_Project_Report.pdf](Project_Report_Output/Adaptive_Zero_Trust_AI_Project_Report.pdf), Phase I Baseline) and the dual-phase IEEE Conference paper ([IEEE_Research_Paper.md](IEEE_Research_Paper/IEEE_Research_Paper.md) | [PDF](IEEE_Research_Paper/IEEE_Research_Paper.pdf) | [DOCX](IEEE_Research_Paper/IEEE_Research_Paper.docx)) jointly document both the Phase I baseline (`92.36%` 17-class HistGradientBoosting) and Phase II Optuna upgrade (`96.72%` 17-class XGBoost + LightGBM + CatBoost Soft-Voting Ensemble).
 
 ---
 
-**Version**: 1.1.0  
-**Last Updated**: 2026-08-06  
-**Status**: Research prototype with security hardening and explicitly labeled simulations
+## Core Architecture Overview
 
-## Implementation boundaries
+![Overall System Architecture](docs/diagrams/diag_1_overall_architecture.png)
 
-The dashboard now exposes authenticated telemetry, a 30-second refresh cadence, hybrid-cloud placement metadata, federated-learning status, and model registry metadata. Hybrid-cloud and federated-learning values are simulations; the application does not claim real cloud isolation, secure aggregation, differential privacy, external threat-intelligence feeds, or computed model-comparison metrics unless those integrations are configured and verified.
+1. **Tier 1 — Presentation & Continuous Agent (`frontend/`):** Next.js 14 (`^14.0.0`) App Router across **37 page routes** plus client-side `behaviorTracker.ts` collecting anonymized mouse kinematics, keystroke intervals, click/scroll rates, and idle duration without logging keystroke text.
+2. **Tier 2 — Same-Origin BFF & FastAPI PEP (`frontend/app/api/`, `backend/main.py`, `backend/security.py`):** CORS allowlist enforcement, CSP/HSTS/X-Frame-Options security headers, Origin/Referer CSRF verification on cookie-mutating endpoints, 12 MB request size limit, SQL-backed rate limiting (`rate_limit_buckets`), `HttpOnly` signed session cookies, and dual JWT/JWKS validation (`HS256` local + `RS256/EdDSA` Neon JWKS).
+3. **Tier 3 — Policy Decision Point & AI Engines (`backend/`):**
+   - **Behavioral Anomaly Stream:** 120-tree `IsolationForest` (`contamination=0.1`) over 9 session features, failing secure at `risk_score=85.0` if artifacts are unavailable.
+   - **17-Class Network Threat Classifier:** Dual-phase benchmarked CICIDS2017 Unified pipeline (`ml_dataset_pipeline.py`, `ml_base_paper_models.py`, `ml_model_training.py`) serving `best_model.joblib` via FastAPI.
+   - **Zero Trust Policy & XAI Engine:** Continuous `calculate_trust_score` / `calculate_risk_score` equations (`trust_risk_engine.py`), zone-aware `ALLOW` / `CHALLENGE` / `DENY` enforcement (`zero_trust_policy.py`, `security_pipeline.py`), and SHAP-aligned plain-English XAI persistence (`explainable_ai.py`).
+   - **Scoped Local Research Prototypes (Clearly Tagged):** `HybridCloudService` (`is_simulation=true` Tier 1 Private vs. Tier 3 Public zone routing), Admin Threat Simulations (`is_simulation=true`), `FederatedLearningService` (4-partition local `RBFSampler` + `SGDClassifier` FedAvg), and `ImageClassifierService` (metadata/entropy upload validator; evaluation dataset unconfigured).
+4. **Tier 4 — Persistence & Identity Stores (`backend/database.py`, `backend/neon_network.py`):** Neon Cloud PostgreSQL (`psycopg3` connection pool + RFC 8484 Cloudflare/Google DoH DNS fallback) with automatic local SQLite fallback (`backend/zero_trust.db`) across **34 relational tables**.
 
-The backend requires `DATABASE_URL` and `SECRET_KEY`, uses configured CORS origins, short-lived typed access tokens, authenticated user scoping for protected routes, response security headers, and migration-managed security tables. The migration in `backend/migrations/001_security_domain.sql` is additive and must be applied through the project's normal database migration process before using the new security-domain tables.
+---
 
-## Verification status
+## Verified Dual-Phase AI/ML Benchmark Summary
 
-- Frontend production build: passing.
-- TypeScript check: passing.
-- ESLint: passing with existing warnings for an unoptimized image and custom font usage.
-- Backend syntax check: passing.
-- Full authenticated API and database integration tests: pending a configured PostgreSQL runtime and test fixtures.
-- Secure federated aggregation, external threat intelligence, email OTP delivery, and production cloud isolation: pending; these remain explicitly simulated or adapter-level features.
+All experiments run on identical leak-free stratified splits of `data/raw/CICIDS2017/CICIDS2017.csv` (`500,000` flows, `17` classes: `BENIGN` + `12` UNB CICIDS2017 attacks + `4` Extended-2026 variants, `0` duplicates, `0` conflicting labels; `350,000` Train / `75,000` Val / `75,000` untouched Test):
+
+| Phase | Winning Model | Feature Pipeline | 17-Class Test Acc | Macro F1 | Binary Attack Acc | FP / FN (75k Test) | Batch Latency |
+|---|---|---|---|---|---|---|---|
+| **Phase I (Report1 Baseline)** | `HistGradientBoosting` | `StandardScaler` + `PCA(10)` + `RFE(15)` | **92.36%** | **88.90%** | **99.97%** | 20 / 0 | 0.1360 ms/flow |
+| **Phase II (Codebase Optuna)** | `XGBoost + LightGBM + CatBoost` Soft-Voting | 70 Non-Zero Base + 12 Kinematic Ratios (`82` feats) | **96.72%** | **95.42%** | **100.00%** | **0 / 0** | 0.2651 ms/flow |
+
+---
+
+## Quick Start
+
+```powershell
+# 1. Backend API (http://127.0.0.1:8000)
+cd backend
+..\backend\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+
+# 2. Frontend UI (http://127.0.0.1:3000)
+cd frontend
+npm run dev
+```
+
+For full environment configuration, Neon Auth setup, and deployment notes, see [docs/INSTALLATION_AND_SETUP.md](docs/INSTALLATION_AND_SETUP.md).
+
+---
+
+## Documentation Directory
+
+| Document | Focus & Scope |
+|---|---|
+| [Project Overview](docs/PROJECT_OVERVIEW.md) | Problem statement, dual-phase objectives, technology stack, and feature maturity matrix |
+| [System Architecture](docs/SYSTEM_ARCHITECTURE.md) | 4-tier PEP/PDP architecture, hybrid-cloud zone segmentation, BFF & DoH design |
+| [Methodology](docs/METHODOLOGY.md) | Continuous adaptive authentication lifecycle, Lock/Unlock state machine, PIN/Password workflows |
+| [AI & ML Documentation](docs/AI_ML_DOCUMENTATION.md) | Dual-phase CICIDS2017 benchmark, Isolation Forest, Optuna tuning, SHAP-aligned XAI, CV/Port-Shift audits |
+| [Dataset Documentation](docs/DATASET_DOCUMENTATION.md) | 500,000-flow CICIDS2017 Unified provenance, 17-class counts, SHA-256 verification, quality audits |
+| [Authentication Documentation](docs/AUTHENTICATION_DOCUMENTATION.md) | Strong passwords, two-stage MFA, Neon Auth Sign-In OTP PIN reset, JTI session revocation |
+| [Zero Trust Security](docs/ZERO_TRUST_SECURITY.md) | Exact Trust/Risk formulas, `ALLOW`/`CHALLENGE`/`DENY` gates, CSRF/RBAC/Rate-Limit controls |
+| [API Documentation](docs/API_DOCUMENTATION.md) | Complete FastAPI & Next.js BFF endpoint inventory grouped by access level and tag |
+| [Database Documentation](docs/DATABASE_DOCUMENTATION.md) | Dual-engine PostgreSQL/SQLite abstraction and all 35 relational tables |
+| [Testing & Validation](docs/TESTING_AND_VALIDATION.md) | Pytest security/ML suites, Next.js build verification, Playwright E2E checks, and live API contracts |
+| [Installation & Setup](docs/INSTALLATION_AND_SETUP.md) | Prerequisites, virtual environment, `.env` placeholders, database initialization, and run commands |
+| [Limitations & Future Work](docs/LIMITATIONS_AND_FUTURE_WORK.md) | Explicit engineering boundaries, simulation scopes, dataset gaps, and roadmap |
+| [IEEE Research Paper](IEEE_Research_Paper/IEEE_Research_Paper.md) | Complete two-column IEEE paper (`MD` / `DOCX` / `PDF`), diagrams, and [Verification Summary](IEEE_Research_Paper/VERIFICATION_SUMMARY.md) |

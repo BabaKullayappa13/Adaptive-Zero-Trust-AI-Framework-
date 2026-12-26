@@ -1,5 +1,7 @@
 # Deployment Guide - Zero Trust AI Framework
 
+> **Synchronization Note:** For the verified local and production setup matching the Neon Auth OTP PIN reset flow (no `SMTP` / `RESEND_API_KEY` required), `backend/.venv` FastAPI (`uvicorn main:app`), and Next.js 14 (`npm run dev` / `npm run build`), see **[docs/INSTALLATION_AND_SETUP.md](docs/INSTALLATION_AND_SETUP.md)**. Legacy Vercel-specific notes below are retained for historical reference.
+
 Complete guide for deploying to Vercel and configuring for production.
 
 ## Quick Start (Recommended)

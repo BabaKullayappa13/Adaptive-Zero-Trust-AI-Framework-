@@ -1,0 +1,11 @@
+Phase,Model,Features,TrainAcc,ValAcc,TestAcc,WeightedF1,MacroF1,OvRAUC,BinAcc,BinRec,FPR,LatencyMs
+Phase I (Report1),HistGradientBoosting,15 (RFE),93.62,92.41,92.36,92.35,88.90,0.9965,99.97,100.00,0.05,0.1360
+Phase I (Report1),Random Forest,15 (RFE),96.56,92.28,92.53,92.13,88.57,0.9960,99.94,99.93,0.06,0.0096
+Phase I (Report1),Linear SVM (SGD),15 (RFE),49.70,49.82,49.92,53.53,31.83,0.8669,78.17,95.31,37.49,0.0005
+Phase II (Optuna),HistGradientBoosting,82 (Clean+Kin),98.13,96.43,96.53,96.55,95.25,0.9991,100.0,100.0,0.0,0.2102
+Phase II (Optuna),Random Forest,82 (Clean+Kin),98.92,95.14,95.27,95.09,93.12,0.998,99.94,99.88,0.0,0.0127
+Phase II (Optuna),XGBoost,82 (Clean+Kin),99.98,96.56,96.57,96.54,95.12,0.9991,100.0,100.0,0.0,0.032
+Phase II (Optuna),LightGBM,82 (Clean+Kin),100.0,96.61,96.72,96.69,95.33,0.9991,100.0,100.0,0.0,0.2083
+Phase II (Optuna),CatBoost,82 (Clean+Kin),96.44,95.9,95.79,95.8,94.15,0.9988,99.98,100.0,0.03,0.0069
+Phase II (Optuna),XGBoost + Random Forest,82 (Clean+Kin),99.98,96.54,96.58,96.54,95.13,0.999,100.0,100.0,0.0,0.0483
+Phase II (Optuna),XGBoost + LightGBM + CatBoost Soft-Voting,82 (Clean+Kin),99.98,96.67,96.72,96.7,95.42,0.9991,100.0,100.0,0.0,0.2651

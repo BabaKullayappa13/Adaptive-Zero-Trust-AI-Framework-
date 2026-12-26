@@ -1,648 +1,554 @@
 """
-Academic Chapters 4, 5, and 6 for B.Tech Major Project Report
+Academic Chapters 4, 5, and 6 for the B.Tech Major Project Report:
+Adaptive Zero Trust-AI Framework for Continuous Multi-Factor Authentication in Hybrid Cloud Security.
 """
 
 CHAPTER_4 = {
-    "title": "CHAPTER 4: SYSTEM ANALYSIS AND DESIGN",
+    "title": "CHAPTER 4: SYSTEM REQUIREMENTS",
     "sections": [
         {
             "id": "4.1",
-            "title": "System Architecture",
+            "title": "Hardware Requirements",
             "content": (
-                "The Adaptive Zero Trust-AI Framework is architected as an enterprise multi-tier distributed platform designed "
-                "strictly in alignment with NIST SP 800-207 Zero Trust Architecture (ZTA) and Gartner's Continuous Adaptive Risk and Trust "
-                "Assessment (CARTA) roadmap. The platform decouples concerns into four distinct, loosely coupled architectural tiers:\n\n"
-                "1. Client Presentation Tier: Powered by Next.js 14 utilizing the React Server Components and App Router architecture. "
-                "This tier renders the cybersecurity user interface, handles JWT token management in memory, and hosts background DOM-level "
-                "event listeners that silently capture keystroke intervals, mouse coordinates, and device context.\n\n"
-                "2. Security Gateway / PEP Tier: Implemented in Python utilizing FastAPI and Uvicorn ASGI. This layer acts as the Policy "
-                "Enforcement Point (PEP). It intercepts all incoming HTTP requests, enforces TLS termination, applies defense-in-depth security "
-                "headers (HSTS, CSP, X-Frame-Options DENY), validates JWT cryptographic signatures, and measures live API latency.\n\n"
-                "3. Policy Decision Point (PDP) & Intelligence Tier: The analytical core of the platform. It encompasses the Trust and Risk "
-                "Scoring Engine, the Continuous Authentication Orchestrator, the supervised Gradient Boosting flow threat classifier, the unsupervised "
-                "Isolation Forest anomaly detector, and the SHAP Explainable AI attribution service.\n\n"
-                "4. Persistent State & Hybrid Cloud Tier: The enterprise state store combining a serverless Neon Cloud PostgreSQL cluster with an "
-                "automatic local SQLite fallback. It permanently maintains Class A application data (users, cryptographic MFA challenges, session state "
-                "machines, and tamper-evident audit logs), alongside hybrid cloud routing connectors for four-node FedAvg model synchronization.\n\n"
-                "The structural organization and component interactions across these four tiers are illustrated in Figure 4.1."
+                "The framework is designed for lightweight full-stack execution on standard developer workstations while "
+                "supporting 500,000-flow offline CICIDS2017 model training and sub-millisecond online inference. Table 4.1 "
+                "details the minimum and recommended hardware profiles validated during implementation."
             ),
-            "figure": {
-                "file": "fig_4_1_system_architecture.png",
-                "caption": "Figure 4.1: Adaptive Zero Trust-AI Multi-Tier System Architecture"
-            }
+            "table_ref": "table_4_1",
         },
         {
             "id": "4.2",
-            "title": "Overall System Workflow",
+            "title": "Software Requirements & Verified Dependency Stack",
             "content": (
-                "The end-to-end access control lifecycle within the framework operates as an automated, continuous verification pipeline. "
-                "When a user or client agent issues an HTTP request to any protected resource endpoint, the Policy Enforcement Point (PEP) intercepts "
-                "the transmission before routing it to the application layer. The request flow proceeds through six sequential stages:\n\n"
-                "1. Request Interception: The PEP extracts the Bearer JWT token from the Authorization header and extracts the client IP address, "
-                "user-agent header, and custom telemetry payloads.\n"
-                "2. Session State Validation: The gateway queries the `user_sessions` table. If the session is flagged as `LOCKED` or `REVOKED`, "
-                "the request is immediately terminated with HTTP 423 Locked or HTTP 401 Unauthorized without further processing.\n"
-                "3. Telemetry Ingestion: Real-time biometric metrics (keystroke flight/dwell times, mouse trajectory vectors) and environmental context "
-                "(IP change, device fingerprint) are ingested asynchronously.\n"
-                "4. AI Model Inference: The ingested features are evaluated across the dual-stream machine learning pipeline. The Gradient Boosting classifier "
-                "evaluates network flow threats, while the Isolation Forest detects behavioral biometric deviation.\n"
-                "5. Dynamic Trust & Risk Scoring: The PDP synthesizes positive trust factors against anomaly penalties, calculating normalized "
-                "Trust Score ($T \\in [0, 100]$) and Risk Score ($R \\in [0, 100]$) values.\n"
-                "6. Policy Decision Enforcement: The Zero Trust Policy Engine evaluates the scores against defined thresholds, executing one of three "
-                "binding outcomes: ALLOW (resource granted), STEP_UP_MFA (session restricted; Secret PIN challenge enforced), or REVOKE (session terminated; "
-                "security incident logged).\n\n"
-                "This end-to-end workflow is depicted comprehensively in Figure 4.2."
+                "Table 4.2 inventories the exact verified software runtimes, frameworks, cryptographic primitives, "
+                "database drivers, and machine learning packages resolved from `backend/requirements.txt`, "
+                "`frontend/package.json`, and the active Python/Node environments."
             ),
-            "figure": {
-                "file": "fig_4_2_system_workflow.png",
-                "caption": "Figure 4.2: End-to-End Zero Trust Access Evaluation Workflow"
-            }
+            "table_ref": "table_4_2",
         },
         {
             "id": "4.3",
-            "title": "Use Case Diagram",
+            "title": "Programming Languages",
             "content": (
-                "The system interactions, functional boundaries, and primary actors are formally modeled using a UML Use Case diagram. "
-                "Three principal actors interact with the framework:\n\n"
-                "1. Authenticated User: Represents enterprise employees or end-users. Primary use cases include Account Registration, Primary "
-                "Credential Authentication, MFA Enrollment (TOTP / Secret PIN), Submission of Passive Behavioral Biometrics, Viewing Real-Time Trust "
-                "Scores, and Performing Step-Up PIN Verification when challenged.\n\n"
-                "2. Security Administrator: Represents privileged security officers and SOC analysts. Use cases include System Login via Cryptographic "
-                "Admin Access Key, Enterprise Policy Management (creating and prioritizing ABAC rules), Attack Scenario Simulation (Threat Emulation), "
-                "Federated Model Synchronization, and Inspection of Immutable Audit Logs.\n\n"
-                "3. Threat Actor / Attacker: Represents external adversaries or malicious insiders attempting credential stuffing, session hijacking, "
-                "or lateral traversal. Associated use cases include Triggering Behavioral Biometric Deviation, Exceeding Inactivity Limits, and Inducing "
-                "Session Lockout and Security Incident Logging.\n\n"
-                "The complete use case diagram is presented in Figure 4.3."
+                "- Python (Backend `3.12+` virtual environment / System `3.14` tooling): Powers FastAPI HTTP endpoints, "
+                "asynchronous psycopg/aiosqlite persistence, cryptographic JWT/bcrypt security logic, scikit-learn ML pipelines, "
+                "SHAP-aligned XAI computation, and ReportLab PDF statement synthesis.\n"
+                "- TypeScript (`^5.3.3`) & TSX: Enforces strict compile-time typing across all 36 Next.js App Router pages, "
+                "custom continuous telemetry trackers, Zustand state stores, and Recharts dashboards.\n"
+                "- SQL (PostgreSQL 16 Dialect & SQLite 3 Compatibility Layer): Defines normalized relational tables, parameterized "
+                "queries, and idempotent startup schema creation across dual database backends."
             ),
-            "figure": {
-                "file": "fig_4_3_use_case_diagram.png",
-                "caption": "Figure 4.3: Adaptive Zero Trust-AI Framework Use Case Diagram"
-            }
         },
         {
             "id": "4.4",
-            "title": "Data Flow Diagram (Level 0)",
+            "title": "Frameworks and Libraries",
             "content": (
-                "The Context-Level Data Flow Diagram (DFD Level 0) models the highest-level operational boundary of the framework. "
-                "The central system process—designated as Process 0.0: Adaptive Zero Trust-AI Core Framework—mediates all data exchanges between four "
-                "external entities:\n\n"
-                "- Client Browser / End User: Transmits primary credentials, DOM keystroke telemetry, and step-up PIN responses; receives session tokens, "
-                "dynamic trust scores, and MFA challenge notifications.\n"
-                "- Security Administrator: Supplies administrative access keys, policy definitions, and threat simulation parameters; receives real-time "
-                "security telemetry, audit records, and performance KPIs.\n"
-                "- Neon PostgreSQL Cloud Data Store: Receives permanent writes for authenticated users, active sessions, risk events, and immutable audit logs; "
-                "supplies stored credentials, policy rules, and historical trust baselines.\n"
-                "- Distributed Hybrid Cloud Nodes: Exchanges federated model weights during FedAvg aggregation cycles and reports edge gateway health metrics.\n\n"
-                "Figure 4.4 illustrates the Level 0 Context DFD."
+                "- Backend API & Validation: FastAPI `0.115.6`, Uvicorn `0.34.0`, Pydantic `2.10.5`, HTTPX `>=0.28.1`.\n"
+                "- Cryptography & Identity: PyJWT `2.8.0` (HS256 + RS256/EdDSA JWKS verification), Passlib `1.7.4` with "
+                "bcrypt `4.0.1`, cryptography `>=43.0.0`, PyOTP `2.9.0`.\n"
+                "- Machine Learning & Data Engineering: scikit-learn `1.6.1`, NumPy `2.1.3`, Pandas `2.2.3`, joblib `1.3.2`, "
+                "Pillow `>=10.0.0`.\n"
+                "- Frontend Interface: Next.js `14.2.35`, React `18.2`, Tailwind CSS `3.3.6`, Zustand `4.4.1`, Axios `1.6.2`, "
+                "Recharts `2.10.3`, SWR `2.2.4`, date-fns `2.30.0`, Lucide Icons `0.294.0`."
             ),
-            "figure": {
-                "file": "fig_4_4_dfd_level_0.png",
-                "caption": "Figure 4.4: Context-Level Data Flow Diagram (DFD Level 0)"
-            }
         },
         {
             "id": "4.5",
-            "title": "Data Flow Diagram (Level 1)",
+            "title": "Database Requirements",
             "content": (
-                "The Detailed Data Flow Diagram (DFD Level 1) decomposes the central framework process into six sub-processes, tracking data flow "
-                "across internal data stores:\n\n"
-                "- Process 1.0 (Authentication & Session Management): Validates credentials, mints JWTs, and updates `D1: Users & Sessions`.\n"
-                "- Process 2.0 (Behavioral Telemetry Ingestion): Receives high-frequency DOM event vectors, normalizes keystroke/mouse dynamics, and routes "
-                "feature payloads to AI inference.\n"
-                "- Process 3.0 (AI Anomaly & Flow Classification): Executes the Gradient Boosting classifier and Isolation Forest detector, feeding raw anomaly "
-                "probabilities into the scoring engine.\n"
-                "- Process 4.0 (Trust & Risk Scoring Engine): Aggregates weights and deductions, outputting Trust Score ($T$) and Risk Score ($R$), stored in "
-                "`D2: Trust & Risk Scores`.\n"
-                "- Process 5.0 (Policy Decision & Enforcement): Evaluates scores against active rules, commanding session locking or resource release.\n"
-                "- Process 6.0 (Audit Logging & Compliance Store): Asynchronously commits tamper-evident records to `D3: Audit Logs & Events`.\n\n"
-                "Figure 4.5 illustrates the complete DFD Level 1 architecture."
+                "Primary persistence targets managed Neon Cloud PostgreSQL accessed via asynchronous `psycopg` `3.2.3` and "
+                "`psycopg-pool` `3.2.6` connection pooling with TLS SSL verification and Cloudflare DNS-over-HTTPS (DoH) "
+                "fallback resolution. When cloud database connectivity is unavailable in offline development environments, "
+                "`DatabaseManager` transitions seamlessly to local asynchronous SQLite (`backend/zero_trust.db`) via "
+                "`aiosqlite >= 0.20.0`, rewriting PostgreSQL `$1`/`%s` positional placeholders and DDL syntax automatically."
             ),
-            "figure": {
-                "file": "fig_4_5_dfd_level_1.png",
-                "caption": "Figure 4.5: Detailed System Data Flow Diagram (DFD Level 1)"
-            }
         },
         {
             "id": "4.6",
-            "title": "Entity Relationship Diagram",
+            "title": "Development and Verification Environment",
             "content": (
-                "The Entity-Relationship (ER) Diagram models the relational data structures, entity attributes, primary keys (PK), foreign keys (FK), "
-                "and cardinality constraints governing the system state in PostgreSQL and SQLite.\n\n"
-                "The core entities include:\n"
-                "- `USERS`: Primary identity entity. Attributes: `id` (UUID, PK), `email` (Unique), `password_hash`, `pin_hash`, `role`, `is_active`, `created_at`.\n"
-                "- `USER_SESSIONS`: Tracks active access state. Attributes: `id` (Integer, PK), `user_id` (UUID, FK referencing USERS), `session_token`, "
-                "`session_status` (ACTIVE/LOCKED/REVOKED), `trust_score`, `risk_score`, `step_up_required`, `locked_at`.\n"
-                "- `MFA_CHALLENGES`: Manages single-use verification. Attributes: `id` (VARCHAR, PK), `user_id` (UUID, FK), `challenge_type`, `expires_at`, `consumed_at`.\n"
-                "- `AUDIT_LOGS`: Immutable compliance trail. Attributes: `id` (Integer, PK), `user_id` (UUID, FK), `action`, `risk_level`, `ip_address`, `details` (JSONB), `recorded_at`.\n"
-                "- `TRUST_POLICIES`: Zero Trust policy metadata. Attributes: `id` (Integer, PK), `name`, `policy_type`, `priority`, `min_trust_score`, `is_active`.\n"
-                "- `POLICY_RULES`: Specific conditions attached to policies. Attributes: `id` (Integer, PK), `policy_id` (Integer, FK referencing TRUST_POLICIES), "
-                "`rule_name`, `condition_type`, `condition_value`, `action`.\n\n"
-                "The cardinality between USERS and SESSIONS, CHALLENGES, and AUDIT_LOGS is strictly 1:N. Figure 4.6 displays the relational ER model."
+                "Development, compilation, and automated verification were conducted on Microsoft Windows 11 with Node.js "
+                "runtime tooling, Next.js production optimization (`npm run build`), Python pytest (`>=8.3.4`, `pytest-asyncio "
+                ">=0.25.2`), and Playwright (`^1.59.1` Chromium) executing end-to-end specs against local FastAPI and Next.js "
+                "servers connected to Neon PostgreSQL."
             ),
-            "figure": {
-                "file": "fig_4_6_er_diagram.png",
-                "caption": "Figure 4.6: Database Entity-Relationship (ER) Diagram"
-            }
         },
         {
             "id": "4.7",
-            "title": "Database Design",
+            "title": "Functional Requirements",
             "content": (
-                "The physical database design enforces absolute data provenance, tamper-evident auditability, and defense-in-depth isolation. "
-                "Under Class A data governance, no simulated or hardcoded data is ever seeded. In accordance with NIST SP 800-207 recommendations, "
-                "all relational schemas enforce strict relational integrity, cascading deletes where appropriate, and indexed timestamp columns for "
-                "efficient time-series range queries. The complete database schema incorporates 31 distinct relational tables across users, credentials, "
-                "sessions, biometric patterns, trust histories, policy matrices, cloud topologies, and audit trails.\n\n"
-                "A unified database abstraction layer (`DatabaseConnection` in `backend/database.py`) seamlessly translates query syntax between cloud "
-                "PostgreSQL (utilizing Psycopg 3 with SSL require) and offline SQLite (utilizing aiosqlite with type normalization). This dual-engine "
-                "architecture guarantees high-availability failover while preserving strict data types and relational constraints."
-            )
+                "Table 4.3 specifies the primary functional requirements verified across authentication, continuous monitoring, "
+                "AI risk scoring, policy enforcement, and SOC administration."
+            ),
+            "table_ref": "table_4_3",
         },
         {
             "id": "4.8",
-            "title": "Authentication Workflow",
+            "title": "Non-Functional Requirements",
             "content": (
-                "The primary authentication pipeline decomposes identity verification into a multi-stage progressive funnel. Rather than granting "
-                "instantaneous access upon password validation, the system executes four progressive verification stages:\n\n"
-                "- Stage 1 (Primary Credentials): The user submits email and password. The system verifies the identity against the stored Bcrypt/Argon2 "
-                "hash and checks account status (`is_active = TRUE`, `is_suspended = FALSE`, `is_blocked = FALSE`).\n"
-                "- Stage 2 (Contextual Risk Evaluation): The gateway extracts the client IP, parses browser user-agent tokens, computes device fingerprint "
-                "hashes, and checks for geographic velocity anomalies.\n"
-                "- Stage 3 (Adaptive Multi-Factor Challenge): If the account has MFA enabled, or if the contextual risk score exceeds normal bounds ($R > 29$), "
-                "the system generates a cryptographically random, single-use challenge record (`mfa_challenges`) and prompts for TOTP or Secret PIN verification.\n"
-                "- Stage 4 (Session Token Issuance): Upon successful challenge consumption, the gateway issues signed JWT access and refresh tokens, creates an "
-                "active record in `user_sessions`, and initializes the continuous telemetry monitoring cycle.\n\n"
-                "Figure 4.8 illustrates this multi-stage workflow."
+                "Table 4.4 captures security, reliability, latency, explainability, and maintainability guarantees enforced across "
+                "the codebase."
             ),
-            "figure": {
-                "file": "fig_4_8_auth_workflow.png",
-                "caption": "Figure 4.8: Multi-Stage Adaptive Authentication Pipeline"
-            }
+            "table_ref": "table_4_4",
         },
-        {
-            "id": "4.9",
-            "title": "Adaptive MFA Workflow",
-            "content": (
-                "The Adaptive MFA engine eliminates the rigidity of conventional two-factor authentication by continuously modulating verification "
-                "demands according to calculated risk levels. When the Continuous Authentication Orchestrator recalculates session risk, it branches into "
-                "one of three distinct enforcement paths:\n\n"
-                "- Low Risk Tier ($R \\le 29$): Access continues uninterrupted. Biometric telemetry is sampled silently in the background without user intervention.\n"
-                "- Medium Risk Tier ($30 \\le R \\le 59$): The session is placed in a `RESTRICTED` state (`step_up_required = TRUE`). The client is presented with an "
-                "inline challenge modal prompting for the user's 6-digit Secret PIN or TOTP passcode. Successful verification deducts 25 points from the risk score, "
-                "restoring full `ACTIVE` access.\n"
-                "- High / Critical Risk Tier ($R \\ge 60$): The session is immediately placed in `LOCKED` or `REVOKED` state. The access token is blacklisted, "
-                "a critical security indicator (`threat_indicators`) is logged, and the user must re-authenticate from scratch.\n\n"
-                "Figure 4.9 depicts the adaptive MFA decision tree."
-            ),
-            "figure": {
-                "file": "fig_4_9_adaptive_mfa_workflow.png",
-                "caption": "Figure 4.9: Risk-Based Adaptive Step-Up MFA & Challenge Workflow"
-            }
-        },
-        {
-            "id": "4.10",
-            "title": "Zero Trust Access Control Workflow",
-            "content": (
-                "Zero Trust access control is governed strictly by the interaction between the Policy Enforcement Point (PEP) and Policy Decision Point (PDP). "
-                "In alignment with NIST SP 800-207 Tenet 6, all resource access is dynamic and strictly authorized before access is permitted. When a client "
-                "targets a sensitive resource (such as `/api/cloud/resources` or `/api/admin/*`), the PEP intercepts the request and queries the PDP.\n\n"
-                "The PDP inspects: (1) Active Policy Rules (`trust_policies` and `policy_rules`), (2) Resource Sensitivity Level (Normal vs. High/Private Cloud), "
-                "(3) Current Dynamic Trust Score ($T$), and (4) Activity-Based Lock State. Sensitive resources apply a threshold offset (+10 risk stringency). "
-                "If the trust score satisfies policy thresholds ($T \\ge 60$), the PEP permits the request to reach the underlying resource. If the score is "
-                "insufficient, the PEP immediately intercepts the transmission, returning HTTP 403 Forbidden or HTTP 423 Locked with a detailed reason header.\n\n"
-                "Figure 4.10 illustrates this Zero Trust access control workflow."
-            ),
-            "figure": {
-                "file": "fig_4_10_zero_trust_access.png",
-                "caption": "Figure 4.10: NIST SP 800-207 Zero Trust Access Control Decision Workflow"
-            }
-        },
-        {
-            "id": "4.11",
-            "title": "Trust Score Calculation Architecture",
-            "content": (
-                "The Trust Score Calculation Engine (`TrustRiskEngine` in `backend/trust_risk_engine.py`) formulates the user's instantaneous trust "
-                "score ($T \\in [0, 100]$) from a synthesis of positive behavioral signals and penalty deductions. Starting from a neutral baseline of 50.0 points, "
-                "positive trust signals contribute up to 100 maximum points:\n\n"
-                "- Authentication History (Max +20): Recent successful logins (+4 points per login up to 20).\n"
-                "- Device Trust Score (Max +20): Hardware fingerprint match and platform consistency ($(\\text{device\\_trust} / 100) \\times 20$).\n"
-                "- Behavioral Consistency (Max +20): Alignment with baseline typing and mouse kinematics ($(\\text{consistency} / 100) \\times 20$).\n"
-                "- Step-Up PIN Verification (Max +15): Granted when Secret PIN or TOTP was successfully validated in the active session.\n"
-                "- Session Stability (Max +10): Established session longevity without anomaly ($+1.5$ per minute after 3 minutes).\n"
-                "- Environmental Consistency (Max +15): Unchanged browser client (+7.5) and unchanged IP geolocation (+7.5).\n\n"
-                "Penalties are subtracted dynamically: AI anomaly scores deduct up to -35 points ($(\\text{ai\\_anomaly} / 100) \\times 35$), and failed "
-                "attempts deduct up to -30 points (-10 per failed attempt). The resulting score is clamped strictly between 0.0 and 100.0.\n\n"
-                "Figure 4.11 illustrates the weight distribution across trust calculation factors."
-            ),
-            "figure": {
-                "file": "fig_4_11_trust_score_architecture.png",
-                "caption": "Figure 4.11: Multi-Factor Trust Score Calculation Architecture"
-            }
-        },
-        {
-            "id": "4.12",
-            "title": "AI-Based Risk Detection Architecture",
-            "content": (
-                "The AI-based risk detection architecture operates as a dual-stream analytical engine processing both network-level traffic anomalies "
-                "and client-side behavioral deviations:\n\n"
-                "- Stream A (Network Flow Attack Classifier): Ingests high-dimensional NetFlow traffic parameters (78 dimensions). Raw flow metrics are "
-                "scaled using `StandardScaler` and filtered through Recursive Feature Elimination (`rfe.joblib`) to extract the top informative dimensions. "
-                "The optimized Gradient Boosting Classifier evaluates the vectors, outputting threat probabilities for BENIGN vs. ATTACK classes with 100.0% accuracy.\n\n"
-                "- Stream B (Behavioral Biometric Anomaly Detector): Ingests client-side DOM event metrics (keystroke flight time, typing velocity, mouse acceleration, "
-                "pointer curvature). Features are scaled using `RobustScaler` and evaluated by an Isolation Forest (`behavioral_anomaly_detector.joblib`). "
-                "The model computes the average path length across 100 isolation trees, generating an anomaly score. This score feeds directly into the SHAP "
-                "Explainable AI service to quantify individual feature attributions.\n\n"
-                "Figure 4.12 illustrates this dual-stream machine learning architecture."
-            ),
-            "figure": {
-                "file": "fig_4_12_dual_model_architecture.png",
-                "caption": "Figure 4.12: Dual-Model Machine Learning Threat & Anomaly Architecture"
-            }
-        },
-        {
-            "id": "4.13",
-            "title": "Sequence Diagram",
-            "content": (
-                "The dynamic runtime message sequencing during continuous authentication is formally modeled using a UML Sequence Diagram. "
-                "The sequence captures the asynchronous interaction between four lifeline objects: Client Browser (DOM Agent), Policy Enforcement Point "
-                "(FastAPI PEP), Policy Decision Point (PDP Trust Engine), and Neon PostgreSQL (State Store).\n\n"
-                "When the Client Browser submits an HTTP request accompanied by a Bearer JWT and keystroke telemetry, the PEP intercepts the transmission. "
-                "The PEP queries PostgreSQL to verify that the session is active and unexpired. Upon session validation, the PEP delegates telemetry context "
-                "to the PDP. The PDP invokes the machine learning models, calculates the instantaneous Trust Score ($T$) and Risk Score ($R$), and returns the "
-                "binding access decision. The PEP updates session records and audit logs asynchronously in the database, appending security score headers "
-                "to the final HTTP 200 response.\n\n"
-                "Figure 4.13 displays this complete continuous authentication sequence."
-            ),
-            "figure": {
-                "file": "fig_4_13_sequence_diagram.png",
-                "caption": "Figure 4.13: Continuous Authentication Sequence Diagram (CARTA Cycle)"
-            }
-        },
-        {
-            "id": "4.14",
-            "title": "Activity Diagram",
-            "content": (
-                "The operational control logic and state transitions governing user request evaluation are represented using a UML Activity Diagram. "
-                "The activity begins at an initial solid node upon receipt of an incoming user request. The system executes sequential validation steps: "
-                "parsing HTTP headers, validating cryptographic JWT signatures, verifying session activity state, sampling client biometrics, executing "
-                "ensemble ML models, and computing the dynamic trust score ($T = \\max(0, 100 - R)$).\n\n"
-                "Control flow reaches a central decision diamond evaluating the trust threshold: if $T \\ge 60$, the system executes the ALLOW activity branch, "
-                "granting resource access; if $T < 60$, control branches to the CHALLENGE activity, restricting session permissions and prompting for "
-                "Secret PIN re-authentication. Both branches merge into an asynchronous audit logging state before reaching final termination nodes.\n\n"
-                "Figure 4.14 illustrates the complete activity state diagram."
-            ),
-            "figure": {
-                "file": "fig_4_14_activity_diagram.png",
-                "caption": "Figure 4.14: User Request Evaluation Activity State Diagram"
-            }
-        }
-    ]
+    ],
 }
 
 CHAPTER_5 = {
-    "title": "CHAPTER 5: PROPOSED METHODOLOGY AND ALGORITHMS",
+    "title": "CHAPTER 5: SYSTEM DESIGN",
     "sections": [
         {
             "id": "5.1",
-            "title": "Introduction",
+            "title": "Overall 4-Tier System Architecture",
             "content": (
-                "This chapter establishes the theoretical foundations, mathematical formulations, algorithmic models, and pseudocode implementations "
-                "governing the Adaptive Zero Trust-AI Framework. Moving beyond empirical heuristics, the framework structures access control as a mathematically "
-                "rigorous, closed-loop optimization problem. We articulate the core Zero Trust access principles, formulate continuous risk and trust score "
-                "equations, define the unsupervised Isolation Forest and supervised Gradient Boosting decision tree algorithms, detail the SHAP cooperative "
-                "game theory formulation, and specify the distributed Federated Averaging (FedAvg) synchronization protocol."
-            )
+                "As illustrated in Figure 5.1, the system decouples concerns across four defense-in-depth tiers: (1) Next.js 14.2 "
+                "Client Presentation and DOM Continuous Telemetry Agent; (2) Same-Origin Next.js BFF Proxy and FastAPI Policy "
+                "Enforcement Point applying CSRF origin checks, HTTP security headers, rate limiting, and session lock gating; "
+                "(3) Policy Decision Point uniting dynamic trust equations, Isolation Forest behavioral scoring, 17-class "
+                "HistGradientBoosting threat classification, and SHAP-aligned XAI attribution; and (4) Persistent Storage and "
+                "Identity Federation backed by Neon PostgreSQL, Neon Auth, SQLite fallback, and serialized ML artifact bundles."
+            ),
+            "figure_ref": "fig_5_1_system_architecture.png",
         },
         {
             "id": "5.2",
-            "title": "Zero Trust Security Principles",
+            "title": "Proposed Framework Enforcement Pipeline",
             "content": (
-                "The operational behavior of the framework is governed strictly by five core mathematical axioms derived from NIST SP 800-207:\n\n"
-                "1. Axiom of Zero Implicit Trust: Let $\\mathcal{C}$ represent the client context and $\\mathcal{N}$ represent the network location. "
-                "The baseline trust function satisfies: $\\forall \\mathcal{N}, \\, \\text{Trust}(\\mathcal{N}) = 0$. Physical or network location grants zero trust.\n\n"
-                "2. Axiom of Continuous Evaluation: Let $t$ represent continuous session time. Access authorization $\\mathcal{A}(t)$ is not constant over "
-                "session duration $[t_0, t_{\\text{exp}}]$; rather, $\\mathcal{A}(t) = f(T(t), R(t), \\mathcal{P})$, evaluated on every discrete transaction.\n\n"
-                "3. Axiom of Least Privilege: Access permissions granted to identity $\\mathcal{U}$ are restricted strictly to the minimal resource subset "
-                "$\\mathcal{R}_{\\text{min}}$ required for the specific transaction.\n\n"
-                "4. Axiom of Dynamic Context: Risk $R(t)$ is a monotonic function of environmental deviation $\\Delta \\mathcal{E} = ||\\mathcal{E}(t) - \\mathcal{E}_{\\text{base}}||$.\n\n"
-                "5. Axiom of Fail-Closed Resilience: In the event of system degradation, database disconnect, or model failure, the policy enforcement engine "
-                "must transition into a fail-closed state, denying access or enforcing maximum step-up authentication."
-            )
+                "Figure 5.2 depicts the `SecurityEventPipeline` sequence governing every evaluated session or request event: "
+                "Action Context Ingestion -> Behavioral & Flow Telemetry Extraction -> Dual-AI Risk Evaluation -> Trust/Risk Score "
+                "Computation -> Private/Public Zero Trust Policy Resolution (`ALLOW`, `CHALLENGE`, or `DENY`) -> Persistent "
+                "Observability Storage across `xai_decision_records`, `gateway_requests`, `policy_audit_logs`, and `audit_logs`."
+            ),
+            "figure_ref": "fig_5_2_framework_pipeline.png",
         },
         {
             "id": "5.3",
-            "title": "User Authentication Process",
+            "title": "Data Flow Diagrams (Level 0 and Level 1)",
             "content": (
-                "Primary credential verification is executed utilizing salted, adaptive work-factor cryptographic hashing. When a user registers with "
-                "password $P$, the system generates a cryptographically secure random 16-byte salt $S \\leftarrow \\text{CSPRNG}(16)$ and calculates the "
-                "hash utilizing Bcrypt with a work factor cost of $12$:\n\n"
-                "$$H = \\text{Bcrypt}(P, \\, S, \\, \\text{cost}=12)$$\n\n"
-                "For Secret PIN verification, the framework enforces a 6-digit numeric sequence $PIN \\in [000000, 999999]$ validated against trivial patterns "
-                "(rejecting repetitive strings such as '111111' or sequential numbers such as '123456'). The PIN hash is computed using SHA-256 with "
-                "an independent cryptographic salt: $H_{\\text{PIN}} = \\text{SHA-256}(S_{\\text{PIN}} \\, || \\, PIN)$. Upon successful credential verification, "
-                "the server mints an asymmetric or HMAC-SHA256 signed JSON Web Token (JWT) encapsulating claims: subject UUID ($sub$), issuance timestamp ($iat$), "
-                "expiration ($exp$), session ID ($sid$), and role ($role$)."
-            )
+                "Figure 5.3 models the Level 0 Context DFD across external entities (Operator User, Security Administrator, "
+                "Neon Auth IdP, and Neon PostgreSQL / Hybrid Nodes). Figure 5.4 decomposes internal processes into Identity & MFA "
+                "(1.0), Continuous Auth (2.0), AI & ML Engine (3.0), Policy & Risk Scoring (4.0), Gateway & Simulation Lab (5.0), "
+                "and Audit & PDF Reporting (6.0) mapped across data stores D1 through D5."
+            ),
+            "figure_refs": ["fig_5_3_dfd_level_0.png", "fig_5_4_dfd_level_1.png"],
         },
         {
             "id": "5.4",
-            "title": "Continuous Authentication Mechanism",
+            "title": "UML Use Case Diagram",
             "content": (
-                "Continuous authentication operationalizes Gartner's CARTA model by tracking behavioral vectors asynchronously during active sessions. "
-                "Let $\\mathcal{B}(t) = \\{v_{\\text{type}}, \\Delta t_{\\text{flight}}, a_{\\text{mouse}}, \\kappa_{\\text{traj}}\\}$ denote the real-time biometric vector. "
-                "The client-side DOM agent continuously buffers event latencies, transmitting aggregated statistical summaries every 10 to 30 seconds or upon "
-                "significant user interaction milestones. If the user becomes inactive, the system monitors idle duration $\\tau_{\\text{idle}} = t_{\\text{current}} - t_{\\text{last\\_active}}$. "
-                "When $\\tau_{\\text{idle}} > \\tau_{\\text{threshold}}$ (configured default: 600 seconds), the session status automatically mutates from "
-                "`ACTIVE` to `LOCKED`. In the locked state, all protected API routes immediately reject authorization with HTTP 423 Locked, demanding "
-                "cryptographic Secret PIN re-authentication before releasing the lock."
-            )
+                "Figure 5.5 captures functional boundaries across four actors. Operators interact with registration, email "
+                "verification, password + PIN MFA, session unlock, continuous behavioral dashboards, user audit activities, and "
+                "self-service password/PIN resets. Administrators control user governance, policy CRUD, live threat feed search, "
+                "controlled threat simulations, PDF statement exports, and ML pipeline triggers."
+            ),
+            "figure_ref": "fig_5_5_use_case_diagram.png",
         },
         {
             "id": "5.5",
-            "title": "Adaptive MFA Mechanism",
+            "title": "UML Activity Diagram",
             "content": (
-                "The Adaptive MFA algorithm dynamically adjusts verification challenges based on continuous risk scoring. The step-up challenge lifecycle "
-                "is strictly managed through the `mfa_challenges` database table. When risk reaches the medium threshold ($30 \\le R \\le 59$), the engine "
-                "generates a single-use cryptographic challenge ID: $C_{\\text{id}} = \\text{UUIDv4}()$, associated with expiration $t_{\\text{exp}} = t_{\\text{now}} + 300\\text{s}$. "
-                "The user must submit the correct 6-digit Secret PIN or TOTP passcode referencing $C_{\\text{id}}$. Upon verification, the record is immediately "
-                "consumed by updating `consumed_at = NOW()`. Re-submission of an already-consumed challenge ID is strictly rejected, completely neutralizing "
-                "challenge-replay attacks."
-            )
+                "Figure 5.6 traces operational branching through strong-password validation, email verification enforcement, "
+                "two-stage PIN MFA, continuous DOM signal collection, inactivity threshold detection triggering HTTP 423 locks, "
+                "and adaptive ALLOW / CHALLENGE / DENY policy transitions."
+            ),
+            "figure_ref": "fig_5_6_activity_diagram.png",
         },
         {
             "id": "5.6",
-            "title": "Behavioral Feature Collection",
+            "title": "UML Sequence Diagram",
             "content": (
-                "The framework extracts two distinct categories of behavioral biometrics:\n\n"
-                "1. Keystroke Dynamics: Measures the precise timing characteristics of alphanumeric input. Dwell time represents the duration a key is depressed: "
-                "$T_{\\text{dwell}} = t_{\\text{key\\_up}} - t_{\\text{key\\_down}}$. Flight time represents the interval between consecutive keystrokes: "
-                "$T_{\\text{flight}} = t_{\\text{key\\_down}}^{(k+1)} - t_{\\text{key\\_up}}^{(k)}$. Typing velocity is measured in characters per second: "
-                "$V_{\\text{type}} = N_{\\text{chars}} / \\Delta t$.\n\n"
-                "2. Mouse Kinematics: Captures pointer movements across the Cartesian coordinate space $(x, y)$. Velocity is calculated as: "
-                "$v_m = \\sqrt{(x_{k+1} - x_k)^2 + (y_{k+1} - y_k)^2} / \\Delta t$. Trajectory curvature $\\kappa$ measures deviations from the direct Euclidean path: "
-                "$\\kappa = L_{\\text{actual}} / d_{\\text{Euclidean}}$, where $L_{\\text{actual}} = \\sum_{i=1}^n \\sqrt{\\Delta x_i^2 + \\Delta y_i^2}$ and "
-                "$d_{\\text{Euclidean}} = \\sqrt{(x_n - x_0)^2 + (y_n - y_0)^2}$."
-            )
+                "Figure 5.7 details cross-tier chronological message exchanges spanning Next.js UI, BFF/FastAPI PEP, "
+                "Dual-AI PDP, Neon Auth OTP endpoints, and PostgreSQL state commits from initial login through continuous "
+                "heartbeat scoring and administrative auditing."
+            ),
+            "figure_ref": "fig_5_7_sequence_diagram.png",
         },
         {
             "id": "5.7",
-            "title": "Machine Learning-Based Anomaly Detection",
+            "title": "Entity-Relationship (ER) Diagram",
             "content": (
-                "The machine learning subsystem employs an optimized dual-classifier approach. For network intrusion detection, the framework deploys a "
-                "supervised Gradient Boosted Decision Tree (GBDT) model. For client-side behavioral anomaly detection, an unsupervised Isolation Forest "
-                "model isolates deviations from nominal user baselines. Raw telemetry vectors are normalized using `StandardScaler` and `RobustScaler` "
-                "to ensure zero mean and unit variance, preventing high-magnitude features (e.g., raw byte counts) from dominating lower-magnitude kinematic "
-                "features (e.g., keystroke flight times)."
-            )
+                "Figure 5.8 depicts core relational cardinalities centered on `users`, linking `user_sessions`, `user_devices`, "
+                "`mfa_challenges`, `pin_reset_tokens`, `xai_decision_records`, `audit_logs`, `trust_policies`, and "
+                "`gateway_requests` / `federated_rounds` via explicit UUID/integer keys and lifecycle timestamps."
+            ),
+            "figure_ref": "fig_5_8_er_diagram.png",
         },
         {
             "id": "5.8",
-            "title": "Isolation Forest Algorithm",
+            "title": "Authentication & Secure PIN Recovery Workflow",
             "content": (
-                "The Isolation Forest algorithm isolates anomalies rather than profiling normal data points. Given a dataset $\\mathcal{X} = \\{x_1, \\dots, x_n\\}$ "
-                "of $d$-dimensional observations, the algorithm recursively partitions data points by randomly selecting a feature $q$ and a split value $p \\in [\\min(q), \\max(q)]$. "
-                "Recursive partitioning constructs an ensemble of $t$ Isolation Trees (iTrees). The anomaly score $s(x, n)$ for an instance $x$ is defined as:\n\n"
-                "$$s(x, n) = 2^{-\\frac{\\mathbb{E}(h(x))}{c(n)}}$$\n\n"
-                "Where $\\mathbb{E}(h(x))$ represents the expected path length (number of edges traversed from root to termination leaf) across all iTrees, and "
-                "$c(n)$ is the average path length of unsuccessful searches in a Binary Search Tree (BST):\n\n"
-                "$$c(n) = 2 \\ln(n - 1) + 0.5772156649 \\, (\\text{Euler's constant}) - \\frac{2(n - 1)}{n}$$\n\n"
-                "If $\\mathbb{E}(h(x)) \\to 0$, $s(x, n) \\to 1$, indicating a definitive anomaly. If $\\mathbb{E}(h(x)) \\to n - 1$, $s(x, n) \\to 0$, indicating nominal behavior."
-            )
+                "Figure 5.9 illustrates the hardened self-service Secure PIN Reset flow reusing existing Neon Auth Sign-In OTP "
+                "infrastructure without requiring external SMTP/Resend secrets. After `/api/auth/forgot-secure-pin` dispatches "
+                "the OTP, `/api/auth/verify-secure-pin-otp` verifies the code against Neon Auth, establishes an HttpOnly "
+                "`pin_reset_session` server cookie tied strictly to the verified user, and redirects directly to `/reset-secure-pin` "
+                "to bcrypt-hash the new 6-digit PIN and revoke stale active sessions."
+            ),
+            "figure_ref": "fig_5_9_auth_and_pin_recovery_workflow.png",
         },
         {
             "id": "5.9",
-            "title": "Trust Score Calculation",
+            "title": "AI/ML Risk Scoring & Hybrid Cloud ZTA Workflow",
             "content": (
-                "The instantaneous Trust Score ($T \\in [0, 100]$) is computed by aggregating positive trust factors and applying anomaly penalties:\n\n"
-                "$$T = \\min\\left(100, \\, \\max\\left(0, \\, T_{\\text{base}} + \\sum_{i=1}^6 w_i F_i - \\sum_{j=1}^2 P_j\\right)\\right)$$\n\n"
-                "Where:\n"
-                "- $T_{\\text{base}} = 50.0$ (neutral starting baseline).\n"
-                "- $F_1$: Authentication History (weight $w_1 = 4.0$, max $+20.0$).\n"
-                "- $F_2$: Device Trust Score (weight $w_2 = 0.20$, max $+20.0$).\n"
-                "- $F_3$: Behavioral Consistency (weight $w_3 = 0.20$, max $+20.0$).\n"
-                "- $F_4$: Step-Up PIN Verified ($w_4 = 15.0$ if verified, else $0$).\n"
-                "- $F_5$: Session Stability ($w_5 = 1.5$ per min after 3 min, max $+10.0$).\n"
-                "- $F_6$: Environmental Consistency ($w_6 = 7.5$ for consistent browser $+ 7.5$ for consistent IP, max $+15.0$).\n"
-                "- $P_1$: AI Anomaly Deduction ($P_1 = (\\text{AnomalyScore} / 100) \\times 35.0$).\n"
-                "- $P_2$: Failed Attempts Penalty ($P_2 = \\min(30.0, \\, N_{\\text{failed}} \\times 10.0)$)."
-            )
+                "Figure 5.10 shows how Isolation Forest behavioral anomaly probability, HistGradientBoosting multi-class threat "
+                "classification, and contextual indicators feed Private Core versus Public Cloud Zero Trust policy evaluators "
+                "prior to generating XAI attributions and persistence records."
+            ),
+            "figure_ref": "fig_5_10_ml_and_zta_workflow.png",
         },
         {
             "id": "5.10",
-            "title": "Risk Classification",
+            "title": "Database Design and Schema Specifications",
             "content": (
-                "The Dynamic Risk Score ($R \\in [0, 100]$) quantifies instantaneous environmental and threat indicators:\n\n"
-                "$$R = \\min\\left(100, \\, \\max\\left(0, \\, R_{\\text{base}} + \\sum_{k=1}^{11} r_k - R_{\\text{credit}}\\right)\\right)$$\n\n"
-                "Where $R_{\\text{base}} = 5.0$, and risk indicators $r_k$ contribute additively: New Device ($+25$), Browser Changed ($+15$), IP Changed ($+15$), "
-                "Location Changed ($+15$), Keystroke Anomaly ($+20$), Mouse Anomaly ($+20$), AI Isolation Forest Anomaly (up to $+35$), Failed Attempts (up to $+30$), "
-                "Extended Inactivity ($+15$), VPN/Proxy Detection ($+15$), and Impossible Travel Velocity ($+35$, triggered when distance/time $> 800\\text{ km/h}$). "
-                "Secret PIN validation grants a risk credit $R_{\\text{credit}} = 25.0$.\n\n"
-                "The aggregate risk score is classified into four operational tiers: LOW ($R \\le 29$), MEDIUM ($30 \\le R \\le 59$), HIGH ($60 \\le R \\le 79$), "
-                "and CRITICAL ($R \\ge 80$)."
-            )
+                "The persistence layer (`backend/database.py`) manages over 30 normalized tables initialized idempotently at "
+                "startup (using `CREATE TABLE IF NOT EXISTS` statements executed individually for SQLite compatibility and safely "
+                "on PostgreSQL). Table 5.1 outlines the primary entities governing identity, continuous sessions, AI auditing, and "
+                "hybrid cloud telemetry."
+            ),
+            "table_ref": "table_5_1",
         },
         {
             "id": "5.11",
-            "title": "SHAP-Based Explainability",
+            "title": "Module Architecture Overview",
             "content": (
-                "To ensure algorithmic transparency, the framework integrates Shapley Additive Explanations (SHAP). Under cooperative game theory, the Shapley "
-                "attribution $\\phi_i$ allocates fair contribution values to feature $i$ across all possible coalition subsets $S \\subseteq F \\setminus \\{i\\}$:\n\n"
-                "$$\\phi_i(v) = \\sum_{S \\subseteq F \\setminus \\{i\\}} \\frac{|S|!(|F| - |S| - 1)!}{|F|!} \\left[ v(S \\cup \\{i\\}) - v(S) \\right]$$\n\n"
-                "In our production implementation (`ExplainableAIService` in `backend/explainable_ai.py`), feature attributions are computed by evaluating feature "
-                "deviations against established user baselines, weighted by empirical impact coefficients: Keystroke Speed (1.4), Mouse Speed (1.2), Device Trust (2.0), "
-                "Browser Mismatch (1.5), Location Change (1.8), AI Anomaly (2.5), Failed Attempts (2.2), Inactivity (1.0), and VPN Detection (1.6). "
-                "Contribution percentages are normalized to sum to 100%, generating human-readable explanations (e.g., 'Typing cadence deviation contributed 34.2% to risk elevation')."
-            )
+                "The platform is organized into cohesive backend service modules (`main.py`, `security.py`, `database.py`, "
+                "`ml_models.py`, `explainable_ai.py`, `hybrid_cloud.py`, `federated_learning.py`, `image_classifier.py`, "
+                "`neon_auth_integration.py`, `continuous_engine.py`, `report_pdf.py`) paired with modular Next.js App Router "
+                "pages, same-origin BFF route handlers (`/api/neon-auth/*`, `/api/[...path]`), and shared UI utilities "
+                "(`frontend/src/lib/`)."
+            ),
         },
-        {
-            "id": "5.12",
-            "title": "Access Decision Mechanism",
-            "content": (
-                "The Policy Decision Point executes the final binding decision $\\mathcal{D}$ based on synthesized risk, trust, and resource sensitivity:\n\n"
-                "$$\\mathcal{D} = \\begin{cases} "
-                "\\text{ALLOW}, & \\text{if } R \\le 29 \\text{ and } T \\ge 60 \\\\ "
-                "\\text{ALLOW\\_WITH\\_MONITORING}, & \\text{if } 30 \\le R \\le 39 \\text{ and } T \\ge 50 \\\\ "
-                "\\text{STEP\\_UP\\_MFA}, & \\text{if } 40 \\le R \\le 59 \\text{ or } T < 50 \\\\ "
-                "\\text{RESTRICT / REVOKE}, & \\text{if } R \\ge 60 \\text{ or } \\text{Session Locked} "
-                "\\end{cases}$$\n\n"
-                "Sensitive resources (e.g., administrator consoles or private cloud databases) lower risk thresholds by an offset $\\Delta_{\\text{offset}} = 10.0$, "
-                "enforcing tighter security boundaries."
-            )
-        },
-        {
-            "id": "5.13",
-            "title": "Audit Logging",
-            "content": (
-                "In compliance with enterprise compliance standards (SOC 2, ISO 27001, HIPAA), every security event, policy decision, authentication attempt, "
-                "and administrative modification is asynchronously committed to the `audit_logs` table. Audit records capture: event timestamp (UTC ISO-8601), "
-                "acting user UUID, event category (`LOGIN`, `MFA_CHALLENGE`, `PIN_VERIFIED`, `POLICY_EVALUATION`, `SESSION_LOCKED`), assessed risk level, "
-                "client origin IP, user agent, and a structured JSONB payload detailing contributing risk factors and SHAP feature attributions. "
-                "Audit logs are immutable and can only be queried through authenticated administrative endpoints."
-            )
-        }
-    ]
+    ],
 }
 
 CHAPTER_6 = {
-    "title": "CHAPTER 6: SYSTEM IMPLEMENTATION",
+    "title": "CHAPTER 6: METHODOLOGY AND IMPLEMENTATION",
     "sections": [
         {
             "id": "6.1",
-            "title": "Development Environment",
+            "title": "Module Inventory Overview",
             "content": (
-                "The engineering implementation of the Adaptive Zero Trust-AI Framework was developed across a full-stack cross-platform environment. "
-                "The backend is developed in Python 3.12 utilizing FastAPI 0.115.6, Uvicorn ASGI server, and Scikit-Learn 1.6.1 within a virtualized Python "
-                "environment (`backend/.venv`). The frontend is constructed using Next.js 14.2.35, React 18.2.0, TypeScript 5.3.3, and Tailwind CSS 3.3.6. "
-                "Version control and code collaboration were managed through Git and GitHub. The primary state store is hosted on Neon Serverless PostgreSQL 16, "
-                "utilizing Psycopg 3.2.3 connection pooling with SSL encryption, backed by an automated local SQLite 3 fallback for disconnected offline development."
-            )
+                "Table 6.1 summarizes all 15 functional modules verified within the codebase before detailing each module's "
+                "purpose, working procedure, inputs/outputs, technologies, implementation specifics, and security controls."
+            ),
+            "table_ref": "table_6_1",
         },
         {
             "id": "6.2",
-            "title": "Frontend Implementation",
+            "title": "Module 1 — User Registration & Strong Password Enforcement",
             "content": (
-                "The client presentation tier is structured using Next.js 14 App Router architecture. The user interface adheres to a sleek, dark-themed "
-                "cybersecurity aesthetic styled with Tailwind CSS (background: `#0f172a`, cards: `#1e293b`, accents: `#0284c7` and `#10b981`). Key frontend "
-                "modules include: Authentication Portals (`frontend/app/auth/login`, `register`), Security Settings (`frontend/app/security`), Continuous "
-                "Authentication Telemetry Agent (`frontend/app/security/continuous-auth`), Policy Matrices (`frontend/app/dashboard/policies`), "
-                "and the Enterprise Administrator Command Center (`frontend/app/admin/*`). Client-side state is managed through Zustand (`lib/auth-store.ts`), "
-                "and API communications are handled through an Axios client (`lib/api.ts`) configured with automatic bearer token injection and response interceptors."
-            )
+                "1. Purpose: Provision verified operator accounts while preventing weak passwords from entering the ecosystem.\n"
+                "2. Working Procedure: Frontend (`frontend/src/app/auth/register/page.tsx`) renders a live 5-rule complexity "
+                "checklist (uppercase, lowercase, digit, special character, minimum 8 chars) plus strength classification "
+                "(Weak/Medium/Strong) and Confirm Password check. Submission posts to `/api/auth/register`, where Pydantic and "
+                "`validate_strong_password()` re-enforce all 5 checks server-side.\n"
+                "3. Input and Output: Input: `{email, name, password, confirm_password}`; Output: HTTP 201 confirmation + "
+                "email verification dispatch status (no plaintext password or token logged).\n"
+                "4. Technologies Used: Next.js 14 React forms, FastAPI Pydantic models, Neon Auth sign-up proxy, Passlib bcrypt.\n"
+                "5. Implementation Details: Bcrypt cost factor 12 hashes passwords safely (`hash_password`), preserving legacy "
+                "users' login compatibility while enforcing rules on new registrations and password resets.\n"
+                "6. Security Considerations: Prevents client-only validation bypass via mandatory backend checks and rejects "
+                "duplicate emails cleanly without leaking internal database errors."
+            ),
         },
         {
             "id": "6.3",
-            "title": "Backend Implementation",
+            "title": "Module 2 — Neon Auth Identity Verification & Email OTP Delivery",
             "content": (
-                "The backend application is orchestrated through FastAPI (`backend/main.py`), offering high-throughput asynchronous request processing. "
-                "The API gateway mounts modular service engines: `TrustRiskEngine` (trust and risk calculations), `ContinuousAuthenticationOrchestrator` "
-                "(session lifecycle and CARTA enforcement), `MLModelTrainer` (model loading and inference), `ExplainableAIService` (SHAP attributions), "
-                "`FederatedLearningService` (FedAvg coordination), and `HybridCloudService` (gateway routing). Cross-Origin Resource Sharing (CORS) is strictly "
-                "restricted to authorized frontend origins, and middleware injects Defense-in-Depth HTTP security headers and measures live request execution latency."
-            )
+                "1. Purpose: Delegate cryptographic verification emails and OTP challenges reliably via Neon Auth.\n"
+                "2. Working Procedure: `neon_auth_integration.py` constructs exact `/email-otp/send-verification-otp`, "
+                "`/sign-in/email-otp`, `/email-otp/verify-email`, and `/email-otp/reset-password` calls routed over HTTPX with "
+                "automatic Cloudflare DoH DNS resolution fallback when local OS resolvers fail.\n"
+                "3. Input and Output: Input: `{email, type, otp?}`; Output: Managed OTP dispatch confirmation or validated Neon JWT.\n"
+                "4. Technologies Used: HTTPX async client, Neon Auth BetterAuth endpoints, JWKS RS256/EdDSA public key verifier.\n"
+                "5. Implementation Details: JWKS keys fetched from `.well-known/jwks.json` verify Neon-issued signatures without "
+                "blindly decoding unverified claims (`security.py`).\n"
+                "6. Security Considerations: Explicit `NeonDNSResolutionError` reporting surfaces outages transparently rather "
+                "than silently bypassing authentication."
+            ),
         },
         {
             "id": "6.4",
-            "title": "Database Implementation",
+            "title": "Module 3 — Login & Two-Stage Adaptive MFA Workflow",
             "content": (
-                "Database access is unified through `DatabaseManager` and `DatabaseConnection` in `backend/database.py`. The connection manager operates an "
-                "asynchronous connection pool (`asyncio.Queue`) connecting to Neon PostgreSQL. If cloud connectivity is unavailable (e.g., DNS error or offline mode), "
-                "it gracefully falls back to local SQLite at `backend/zero_trust.db`. The `_ensure_tables()` method automatically provisions 31 required schema tables "
-                "and indexes. Single-statement execution constraints under SQLite are safely resolved by delegating multi-statement scripts to `executescript()`, "
-                "ensuring flawless database portability."
-            )
+                "1. Purpose: Guarantee multi-factor authentication completion before minting full session tokens.\n"
+                "2. Working Procedure: Stage 1 (`/api/auth/login`) validates email verification status, password hash, and risk "
+                "context, issuing a short-lived `MFA_VERIFY` challenge JWT (`mfa_challenges` row). Stage 2 (`/api/auth/login-mfa-complete`) "
+                "verifies the user's 6-digit Secure PIN atomically (`consumed_at IS NULL`) and returns full access/refresh JWTs.\n"
+                "3. Input and Output: Input: `{email, password}` followed by `{challenge_token, pin}`; Output: `{access_token, "
+                "refresh_token, session_id, trust_score, risk_score}` or `{pin_setup_required, setup_token}`.\n"
+                "4. Technologies Used: PyJWT (`HS256`), bcrypt PIN verification, atomic PostgreSQL/SQLite updates.\n"
+                "5. Implementation Details: `mfa_challenges` enforces maximum attempt lockouts (`attempt_count < max_attempts`).\n"
+                "6. Security Considerations: Prevents skipping PIN entry via short-lived challenge tokens restricted exclusively to "
+                "MFA completion (`token_use='challenge'`)."
+            ),
         },
         {
             "id": "6.5",
-            "title": "User Registration and Login",
+            "title": "Module 4 — Secure 6-Digit PIN Setup & Self-Service Neon Auth PIN Reset",
             "content": (
-                "User registration (`POST /api/auth/register`) accepts email, password, and full name. Passwords are salted and hashed using Bcrypt before "
-                "persistence. The registration workflow automatically provisions user records with default roles (`operator`), generates email verification tokens, "
-                "and initializes default baseline profile records. The login endpoint (`POST /api/auth/login`) verifies password hashes, generates cryptographically "
-                "signed JWT access tokens (1-hour expiration) and refresh tokens (7-day expiration), binds the client's device fingerprint, and creates an active "
-                "record in `user_sessions`."
-            )
+                "1. Purpose: Enforce zero-default user-selected 6-digit Secure PINs and provide self-service PIN recovery via Neon Auth.\n"
+                "2. Working Procedure: Unenrolled users receive a 15-minute `PIN_SETUP` challenge token within a 6-month onboarding "
+                "window (with `/api/auth/refresh-pin-setup-token` re-issuance). Setup (`/setup-secure-pin`) initializes blank inputs "
+                "requiring confirmation. For PIN resets (`/forgot-secure-pin`), backend verifies identity, triggers Neon Auth Sign-In "
+                "OTP (`/verify-secure-pin-otp`), sets an `HttpOnly` `pin_reset_session` cookie bound to `pin_reset_tokens`, and "
+                "redirects automatically to `/reset-secure-pin`.\n"
+                "3. Input and Output: Input: `{email}` -> `{email, otp}` -> `{new_pin, confirm_pin}`; Output: HttpOnly session "
+                "binding followed by bcrypt PIN update.\n"
+                "4. Technologies Used: Next.js BFF cookie forwarding, Neon Auth Sign-In OTP, `pin_reset_tokens` single-use rows.\n"
+                "5. Implementation Details: Eliminates any external SMTP/Resend prerequisite for PIN resets while guaranteeing the "
+                "user identity cannot be spoofed from frontend fields.\n"
+                "6. Security Considerations: Consumes the reset token atomically, revokes active JWTs/sessions upon PIN update, and "
+                "never renders or logs default PIN strings."
+            ),
         },
         {
             "id": "6.6",
-            "title": "Authentication and JWT Management",
+            "title": "Module 5 — Forgot Password Recovery Flow",
             "content": (
-                "JWT tokens are generated using PyJWT with HMAC-SHA256 signing (`backend/security.py`). Dependency injection via FastAPI's `Security(bearer_scheme)` "
-                "protects all private API endpoints through `get_current_user`. The middleware decodes the JWT, extracts claims, and performs an immediate "
-                "database query against `user_sessions`. If the active session is flagged as `LOCKED` (due to inactivity or elevated anomaly), the gateway "
-                "aborts request processing and returns HTTP 423 Locked. If the user account is suspended or blocked, HTTP 403 Forbidden is returned."
-            )
+                "1. Purpose: Enable secure password recovery without leaking email registration existence.\n"
+                "2. Working Procedure: `/auth/forgot-password` invokes `/api/auth/forgot-password` -> Neon Auth `forget-password` OTP; "
+                "Step 2 verifies OTP (`/verify-reset-otp`); Step 3 enforces 5-rule strong password validation before calling Neon Auth "
+                "`reset-password` and updating local hashes.\n"
+                "3. Input and Output: Input: `{email}` -> `{email, otp}` -> `{new_password, confirm_password}`; Output: Generic "
+                "non-enumerating status messages.\n"
+                "4. Technologies Used: Neon Auth Email OTP API, strong password validator, rate-limit buckets.\n"
+                "5. Implementation Details: Applies uniform response phrasing across registered and unregistered emails.\n"
+                "6. Security Considerations: Enforces rate limits, single-use OTP consumption, and post-reset session revocation."
+            ),
         },
         {
             "id": "6.7",
-            "title": "Adaptive MFA Implementation",
+            "title": "Module 6 — Continuous Authentication & Browser Behavioral Telemetry",
             "content": (
-                "Multi-factor authentication integrates standard Time-Based One-Time Passwords (TOTP) via PyOTP alongside custom single-use challenge tokens. "
-                "The setup endpoint (`POST /api/auth/mfa/setup`) generates a cryptographically secure base32 secret and renders a standard TOTP URI for QR code scanning. "
-                "The verification endpoint (`POST /api/auth/mfa/verify`) validates the 6-digit code against the current timestep window ($\\pm 1$ step tolerance) "
-                "and commits `mfa_enabled = TRUE` to the user's database record."
-            )
+                "1. Purpose: Detect mid-session hijacking or anomalous operator drift continuously after initial login.\n"
+                "2. Working Procedure: `frontend/src/lib/behaviorTracker.ts` samples DOM keystroke flight intervals, pointer movement "
+                "velocity, tab focus changes, and idle duration asynchronously, posting batches to `/api/continuous/events`.\n"
+                "3. Input and Output: Input: Normalized numerical feature deltas (no raw keystroke characters); Output: Updated "
+                "trust_score, risk_score, and decision status (`ALLOW` / `CHALLENGE`).\n"
+                "4. Technologies Used: TypeScript event listeners, Zustand state sync, FastAPI background processing.\n"
+                "5. Implementation Details: Updates `behavioral_patterns` baselines and `trust_score_history` continuously.\n"
+                "6. Security Considerations: Privacy-preserving kinematic aggregation avoids capturing sensitive text typed by users."
+            ),
         },
         {
             "id": "6.8",
-            "title": "PIN Setup and Verification",
+            "title": "Module 7 — Inactivity Session Lock (HTTP 423) & Re-Authentication",
             "content": (
-                "To deliver a frictionless step-up authentication mechanism, the framework implements a 6-digit Secret PIN service (`backend/security.py`). "
-                "PIN setup enforces strict complexity validation (`validate_secure_pin_strength`), rejecting common patterns (e.g., '123456', '000000', or birthday sequences). "
-                "The PIN is salted and hashed using SHA-256 (`pin_hash`). When step-up authentication is demanded by the Policy Decision Point, the client prompts for "
-                "the Secret PIN. Successful PIN verification resets failed attempt counters, unlocks the active session, updates `pin_verified = TRUE`, and credits "
-                "25 points to the user's risk score."
-            )
+                "1. Purpose: Automatically suspend idle or risky sessions before unattended workstation abuse occurs.\n"
+                "2. Working Procedure: `/api/session/heartbeat` tracks `last_activity_at` and server-side idle thresholds. Exceeding "
+                "threshold transitions `session_status='LOCKED'`, causing protected routes to return HTTP `423 Locked`. The global "
+                "frontend interceptor renders the `Session Inactive & Locked` modal requiring the user's 6-digit Secret PIN via "
+                "`/api/session/unlock`.\n"
+                "3. Input and Output: Input: `{session_id, pin}`; Output: HTTP 200 session unlock or HTTP 401/429 invalid PIN rejection.\n"
+                "4. Technologies Used: FastAPI HTTP 423 dependency guard, React modal overlay, bcrypt PIN verification.\n"
+                "5. Implementation Details: Wrong PINs trigger failed-attempt increments while valid PINs restore access cleanly.\n"
+                "6. Security Considerations: Enforced strictly server-side (`enforce_active_session`); clearing local storage cannot "
+                "unlock a locked server session."
+            ),
         },
         {
             "id": "6.9",
-            "title": "Continuous Authentication",
+            "title": "Module 8 — Dynamic Zero Trust Policy & Risk Scoring Engine",
             "content": (
-                "Continuous authentication is orchestrated through `ContinuousAuthenticationOrchestrator` (`backend/continuous_auth.py`). The client agent "
-                "asynchronously transmits telemetry packets containing keystroke intervals, mouse pointer coordinates, click velocity, and client timestamps to "
-                "`POST /api/continuous/telemetry`. The orchestrator extracts deviation metrics against the user's rolling historical profile, evaluates behavioral "
-                "consistency scores, and triggers the `TrustRiskEngine` to compute instantaneous security scores."
-            )
+                "1. Purpose: Translate multi-signal scores and workload context into deterministic access control outcomes.\n"
+                "2. Working Procedure: Computes weighted risk and trust scores across device posture, authentication age, behavioral "
+                "anomaly, and network threat probability. Evaluates rules against resource sensitivity (`PRIVATE` vs `PUBLIC` cloud).\n"
+                "3. Input and Output: Input: User/session telemetry + policy thresholds; Output: `{decision: ALLOW|CHALLENGE|DENY, "
+                "reasons, risk_score, trust_score}`.\n"
+                "4. Technologies Used: Python PDP rule engine, `trust_policies` & `policy_rules` database tables.\n"
+                "5. Implementation Details: Ensures `CHALLENGE` never silently grants administrative access or bypasses verification.\n"
+                "6. Security Considerations: Default-deny posture when trust drops below critical policy thresholds or active policies mandate DENY."
+            ),
         },
         {
             "id": "6.10",
-            "title": "AI Risk Detection",
+            "title": "Module 9 — Machine Learning Anomaly & Intrusion Detection Engine",
             "content": (
-                "The AI risk detection subsystem (`MLModelTrainer` in `backend/ml_model_training.py`) maintains pre-trained model artifacts serialized via Joblib "
-                "in `backend/models/`. During server startup, the system loads: (1) `best_model.joblib` (Gradient Boosting Classifier), (2) `scaler.joblib` "
-                "(StandardScaler), (3) `rfe.joblib` (Recursive Feature Elimination selector), (4) `behavioral_anomaly_detector.joblib` (Isolation Forest), "
-                "and (5) `behavioral_scaler.joblib` (RobustScaler). Incoming telemetry vectors are transformed and evaluated in sub-millisecond execution times, "
-                "outputting threat classifications and anomaly scores."
-            )
+                "1. Purpose: Provide dual-stream AI threat detection over behavioral telemetry and 78-feature CICIDS2017 network flows.\n"
+                "2. Working Procedure: `ml_models.py` runs an Isolation Forest (`n_estimators=120`) for unsupervised behavioral drift "
+                "plus a stratified pipeline (`SimpleImputer`, `StandardScaler`, `RFE(15)`, `HistGradientBoostingClassifier`) trained "
+                "over 350,000 flows and validated on 75,000/75,000 splits.\n"
+                "3. Input and Output: Input: Behavioral vector or 78-dim network flow; Output: `{predicted_class, attack_probability, "
+                "anomaly_score, inference_ms}`.\n"
+                "4. Technologies Used: scikit-learn `1.6.1`, NumPy, Pandas, joblib artifact caching.\n"
+                "5. Implementation Details: Exposes 5 explicit lifecycle states (`Trained`, `Loaded`, `Not Trained`, `Error`, `Unavailable`) "
+                "with zero silent null coercion.\n"
+                "6. Security Considerations: Retraining endpoints (`/api/admin/train`) require verified administrator session cookies."
+            ),
         },
         {
             "id": "6.11",
-            "title": "Trust Score Monitoring",
+            "title": "Module 10 — Explainable AI (SHAP-Aligned Attribution) Engine",
             "content": (
-                "The Trust Score Monitoring service calculates real-time trust metrics ($T \\in [0, 100]$) and maintains a historical time-series in the "
-                "`trust_score_history` table. The frontend renders this score using interactive radial progress rings and historical Recharts area graphs "
-                "in `frontend/components/dashboard/trust-score-card.tsx`. The card displays the instantaneous trust score, color-coded risk tier (Trusted, Normal, "
-                "Suspicious, Restricted), and a natural-language breakdown of contributing trust factors."
-            )
+                "1. Purpose: Eliminate opaque 'black-box' blocks by generating audit-grade explanations for every risk verdict.\n"
+                "2. Working Procedure: `explainable_ai.py` calculates additive feature attributions across 9 security dimensions "
+                "(anomaly deviation, authentication age, device trust, geo drift, etc.) matching SHAP additive semantics [4], converting "
+                "top contributors into concise plain-English statements.\n"
+                "3. Input and Output: Input: Session/event telemetry vector; Output: Ranked feature weights + English explanation stored "
+                "in `xai_decision_records`.\n"
+                "4. Technologies Used: Python attribution module, JSONB/TEXT storage, `Asia/Kolkata` timestamp formatting.\n"
+                "5. Implementation Details: Frontend `/dashboard/xai` formats both date and time (`24 Dec 2026, 08:30 PM IST`) and "
+                "renders clean English cards without raw JSON `<pre>` blocks.\n"
+                "6. Security Considerations: User XAI queries strictly filter by authenticated `user_id`."
+            ),
         },
         {
             "id": "6.12",
-            "title": "SHAP Explainability",
+            "title": "Module 11 — Hybrid Cloud Security Gateway & Policy Router (Scoped Simulation)",
             "content": (
-                "Explainable AI is powered by `ExplainableAIService` (`backend/explainable_ai.py`). When an anomaly or threat is detected, the service computes "
-                "feature attribution deltas across nine dimensions (keystroke speed, mouse speed, device trust, browser mismatch, location change, AI anomaly score, "
-                "failed attempts, idle duration, and VPN detection). The service normalizes feature contributions into percentages and logs them to "
-                "`xai_decision_records`. The admin console (`/admin/xai`) renders horizontal bar charts visualizing feature impact rankings for incident investigation."
-            )
+                "1. Purpose: Model private-vs-public workload policy segmentation and log gateway routing evaluations cleanly.\n"
+                "2. Working Procedure: `hybrid_cloud.py` maintains topology descriptors (`Private Core` vs `Public Cloud`) and processes "
+                "simulated or API-driven gateway evaluations persisted to `gateway_requests` with explicit `is_simulation` flags.\n"
+                "3. Input and Output: Input: Cloud node/zone evaluation payload; Output: Zone decision (`ALLOW`/`CHALLENGE`/`DENY`) + "
+                "real DB metrics reconciliation.\n"
+                "4. Technologies Used: FastAPI router `/api/cloud/*`, PostgreSQL `gateway_requests` & `cloud_configurations`.\n"
+                "5. Implementation Details: Explicitly labels local gateway evaluations as policy simulations rather than live multi-VPC "
+                "ingress proxies.\n"
+                "6. Security Considerations: Enforces stricter minimum trust (70+) on Private Core workloads and blocks unauthenticated metrics access."
+            ),
         },
         {
             "id": "6.13",
-            "title": "Admin Dashboard",
+            "title": "Module 12 — Federated Learning Prototype (FedAvg Simulation)",
             "content": (
-                "The Enterprise Administrator Command Center (`frontend/app/admin/*`) provides security officers with comprehensive operational control. "
-                "Access is protected by an administrative access key verified via the `x-admin-access-key` HTTP header. The admin dashboard provides dedicated "
-                "modules for Security Overview (`/admin/security`), Zero Trust Policy Management (`/admin/policies`), User Governance (`/admin/users`), "
-                "Session Management (`/admin/sessions`), Attack Simulation & Threat Emulation (`/admin/phase4`), Federated Learning Management (`/admin/federated-learning`), "
-                "and Compliance Auditing (`/admin/audit`)."
-            )
+                "1. Purpose: Demonstrate collaborative multi-node model weight aggregation without pooling raw tenant datasets.\n"
+                "2. Working Procedure: `federated_learning.py` splits tabular samples across 4 heterogeneous partitions (30%/28%/22%/20%), "
+                "trains `RBFSampler` + `SGDClassifier(loss='log_loss')` locally on each node, and runs FedAvg coefficient averaging.\n"
+                "3. Input and Output: Input: Federated training trigger; Output: Persisted `federated_rounds`, participants, global loss/accuracy.\n"
+                "4. Technologies Used: scikit-learn linear/kernel approximators, PostgreSQL `federated_*` tables.\n"
+                "5. Implementation Details: Exposes explicit metadata (`independent_cloud_deployment: False`, `differential_privacy_enabled: False`).\n"
+                "6. Security Considerations: Restricts user queries to authorized participant context; admin routes govern round initiation."
+            ),
         },
         {
             "id": "6.14",
-            "title": "Security Event Management",
+            "title": "Module 13 — User Security Console & User Audit Activities",
             "content": (
-                "The security event management module tracks active threat indicators (`threat_indicators` table). When risk scores exceed critical thresholds, "
-                "the system logs an active indicator detailing indicator type, severity (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`), user UUID, session ID, source IP, "
-                "and context payload. Administrators can inspect active threats, review automated containment actions, and resolve indicators through the admin portal."
-            )
+                "1. Purpose: Empower operators with transparent session status, PIN management, and personal activity history.\n"
+                "2. Working Procedure: Next.js routes (`/dashboard`, `/dashboard/audit`, `/dashboard/xai`, etc.) fetch user-scoped APIs "
+                "and display the Security Profile modal (identity, email, registration timestamp, MFA & active device count).\n"
+                "3. Input and Output: Input: Authenticated Bearer JWT; Output: Real PostgreSQL metrics, trust trends, and User Audit Activities.\n"
+                "4. Technologies Used: Next.js App Router, Recharts, unified `formatAdminTimestamp` IST helper, null-safe formatters.\n"
+                "5. Implementation Details: Strips admin-only internal records from User Audit Activities and renders collapsed View/Hide panels.\n"
+                "6. Security Considerations: Never displays `.toFixed()` on nullable fields; blocks regular tokens from `/api/admin/*` (401/403)."
+            ),
         },
         {
             "id": "6.15",
-            "title": "API Integration",
+            "title": "Module 14 — Administrator SOC Portal, Threat Lab & PDF Reporting",
             "content": (
-                "The backend publishes over 45 documented RESTful endpoints organized across functional tags: Authentication, Continuous Auth, Trust & Risk, "
-                "Policies, Admin Operations, Federated Learning, and Health. Interactive OpenAPI / Swagger documentation is automatically served at `/docs`, "
-                "providing request schemas, response models, HTTP status codes, and bearer token authorization testing interfaces."
-            )
-        }
-    ]
+                "1. Purpose: Provide security administrators end-to-end observability, identity control, policy CRUD, and compliance exports.\n"
+                "2. Working Procedure: Protected by constant-time `ADMIN_ACCESS_KEY` verification issuing signed `HttpOnly` admin cookies. "
+                "Supports live search on Threat Feed & Active Sessions, safe confirmation dialogs for user/policy deletions, compact "
+                "Threat Simulation execution (`/api/simulation/scenario`), AI & Dataset Intelligence, and PDF activity statements.\n"
+                "3. Input and Output: Input: Admin session cookie + actions; Output: Live DB tables, IST-normalized logs, ReportLab PDFs.\n"
+                "4. Technologies Used: Next.js BFF admin cookie proxy, FastAPI admin routes, ReportLab PDF builder.\n"
+                "5. Implementation Details: Removed JSON statement downloads in favor of formatted English PDF statements without raw JSON.\n"
+                "6. Security Considerations: Prevents privilege escalation, logs admin mutations to `audit_logs`, and invalidates sessions on logout."
+            ),
+        },
+        {
+            "id": "6.16",
+            "title": "Module 15 — Media Inspection Prototype & Telemetry Provenance Guard",
+            "content": (
+                "1. Purpose: Provide safe file inspection while guaranteeing zero fabricated security image classifications or telemetry.\n"
+                "2. Working Procedure: `image_classifier.py` validates uploaded images (`PNG`, `JPEG`, `JPG`, `WEBP` <= 10 MB) via Pillow "
+                "within the 12 MB middleware body limit, extracting dimensions and Shannon entropy while explicitly reporting "
+                "`Evaluation dataset unavailable` rather than guessing malicious labels.\n"
+                "3. Input and Output: Input: Multipart image upload; Output: Metadata, entropy metric, and honest availability banner.\n"
+                "4. Technologies Used: Pillow (`>=10.0.0`), Python math entropy, `DATA_PROVENANCE.md` governance contract.\n"
+                "5. Implementation Details: Formalizes Class A (Neon DB records), Class B (CICIDS2017 benchmarks), and Class C (DOM telemetry).\n"
+                "6. Security Considerations: Rejects spoofed oversized payloads and prohibits fabricating pixel-based threat verdicts."
+            ),
+        },
+    ],
+}
+
+TABLES_CH4_TO_CH6 = {
+    "table_4_1": {
+        "caption": "Table 4.1: Minimum & Recommended Hardware Specifications",
+        "headers": ["Component", "Minimum Specification", "Recommended Specification (500k ML + E2E)"],
+        "rows": [
+            ["Processor (CPU)", "Dual-Core x86_64 @ 2.2 GHz", "Quad-Core / Octa-Core Intel Core i5/i7 or Ryzen 5/7 @ >=3.0 GHz"],
+            ["System Memory (RAM)", "8 GB DDR4", "16 GB DDR4 / DDR5 (supports pandas 500k flow pipeline cleanly)"],
+            ["Storage Space", "10 GB free SSD space", "25 GB NVMe SSD (source, dataset, .next build & evidence artifacts)"],
+            ["Network Connectivity", "Broadband internet for Neon Cloud / Auth", "Stable TLS HTTPS connectivity with DNS / DoH support"],
+            ["Display & Client", "1280x720 Web Browser", "1920x1080 Modern Chromium / Firefox / Edge for SOC Dashboards"],
+        ],
+    },
+    "table_4_2": {
+        "caption": "Table 4.2: Verified Software Stack & Exact Dependency Versions",
+        "headers": ["Layer / Component", "Technology / Package", "Verified Version", "Role in System"],
+        "rows": [
+            ["Frontend Framework", "Next.js / React / TypeScript", "14.2.35 / 18.2 / 5.3.3", "36 App Router pages, SSR & Same-Origin BFF proxy"],
+            ["UI Styling & Charts", "Tailwind CSS / Recharts / Zustand", "3.3.6 / 2.10.3 / 4.4.1", "Dark SOC theme, real-time telemetry charts & store"],
+            ["Backend API Server", "FastAPI / Uvicorn / Pydantic", "0.115.6 / 0.34.0 / 2.10.5", "112 async REST routes, schema validation & OpenAPI"],
+            ["Auth & Cryptography", "PyJWT / Passlib / bcrypt / cryptography", "2.8.0 / 1.7.4 / 4.0.1 / >=43", "JWT signing/JWKS, password & 6-digit PIN hashing"],
+            ["Database Drivers", "psycopg + pool / aiosqlite", "3.2.3 / 3.2.6 / >=0.20.0", "Neon Cloud PostgreSQL primary + local SQLite fallback"],
+            ["AI & Data Stack", "scikit-learn / NumPy / Pandas / joblib", "1.6.1 / 2.1.3 / 2.2.3 / 1.3.2", "HistGradientBoosting, RF, SVM, Isolation Forest, RFE, PCA"],
+            ["PDF & Media Utils", "ReportLab / Pillow / HTTPX", ">=4.0.0 / >=10.0.0 / >=0.28.1", "PDF activity statements, image entropy, Neon Auth calls"],
+            ["QA & Testing", "pytest / Playwright / Chrome", ">=8.3.4 / ^1.59.1", "Automated backend unit/security & Chromium browser E2E"],
+        ],
+    },
+    "table_4_3": {
+        "caption": "Table 4.3: Core Functional Requirements Specification",
+        "headers": ["Req ID", "Module / Feature", "Functional Specification"],
+        "rows": [
+            ["FR-01", "Strong Registration", "Enforce 5-rule strong password validation & email verification before activation."],
+            ["FR-02", "Two-Stage MFA Login", "Authenticate email/password followed by mandatory user-defined 6-digit Secure PIN."],
+            ["FR-03", "Self-Service Recovery", "Support Neon Auth OTP-based Forgot Password and Secure PIN Reset without external SMTP."],
+            ["FR-04", "Continuous Auth", "Collect asynchronous DOM behavior telemetry and update session Trust/Risk scores dynamically."],
+            ["FR-05", "Inactivity Lock", "Transition idle/anomalous sessions to HTTP 423 Locked and require PIN unlock to resume."],
+            ["FR-06", "AI & XAI Engine", "Classify flows via 17-class CICIDS2017 model + Isolation Forest with plain-English XAI reasons."],
+            ["FR-07", "SOC Admin Portal", "Manage users, security policies CRUD, live threat feed search, simulations & PDF audit reports."],
+        ],
+    },
+    "table_4_4": {
+        "caption": "Table 4.4: Core Non-Functional & Security Requirements Specification",
+        "headers": ["Attr ID", "Quality Attribute", "Verified Guarantee / Implementation Target"],
+        "rows": [
+            ["NFR-01", "Role & Data Isolation", "Strict RBAC separation blocking operator JWTs from `/api/admin/*` (401/403) & scoping user logs."],
+            ["NFR-02", "Replay & CSRF Guard", "Single-use atomic MFA/reset tokens, JTI revocation tracking, & Origin/Referer enforcement."],
+            ["NFR-03", "Inference Speed", "Sub-millisecond per-flow classification (0.136 ms HistGradientBoosting test latency)."],
+            ["NFR-04", "Audit Timezone Uniformity", "UTC database persistence formatted consistently to `Asia/Kolkata` (IST) across portal & PDFs."],
+            ["NFR-05", "Reliability & Fallback", "Automatic DoH DNS resolution fallback and seamless SQLite initialization if Postgres fails."],
+            ["NFR-06", "Zero-Null UI Safety", "Defensive numeric guards preventing runtime `toFixed()` crashes across dashboards."],
+        ],
+    },
+    "table_5_1": {
+        "caption": "Table 5.1: Primary PostgreSQL / SQLite Database Tables & Key Relationships",
+        "headers": ["Table Name", "Primary Key / FKs", "Core Tracked Fields & Purpose"],
+        "rows": [
+            ["users", "PK: id (UUID)", "Email, bcrypt password_hash & pin_hash, role, email_verified, secure_pin_configured."],
+            ["user_sessions", "PK: id; FK: user_id", "Trust_score, risk_score, session_status (ACTIVE/LOCKED/REVOKED), inactivity_threshold, IP."],
+            ["mfa_challenges", "PK: id; FK: user_id", "Challenge_type, expires_at, attempt_count, max_attempts, consumed_at atomic lock."],
+            ["pin_reset_tokens", "PK: id; FK: user_id", "Hashed reset token, purpose, verified_at, expires_at, single-use used_at timestamp."],
+            ["trust_policies / rules", "PK: id", "Zero Trust policy name, priority, min_trust, max_risk, enforcement action, JSON conditions."],
+            ["xai_decision_records", "PK: id; FK: user_id", "Model_version, risk_score, feature attributions, plain-English decision explanation, created_at."],
+            ["audit_logs", "PK: id; FK: user_id", "Immutable security & auth activity type, status, IP, English details, is_simulation, UTC time."],
+            ["gateway_requests", "PK: id; FK: user_id", "Hybrid cloud gateway tier, evaluated risk/trust, policy verdict, is_simulation marker."],
+            ["federated_rounds / models", "PK: round_id", "Participant allocation, local/global accuracy, round status, non-DP prototype flags."],
+        ],
+    },
+    "table_6_1": {
+        "caption": "Table 6.1: Overview of the 15 Verified Architectural & Functional Modules",
+        "headers": ["Mod #", "Module Name", "Primary File(s)", "Auth Scope"],
+        "rows": [
+            ["M01", "Registration & Password Rules", "backend/main.py, security.py, register/page.tsx", "Public"],
+            ["M02", "Neon Auth Integration & OTP", "backend/neon_auth_integration.py, frontend/src/app/api/*", "Managed IdP"],
+            ["M03", "Two-Stage Login MFA", "backend/main.py, login/page.tsx", "Public -> MFA"],
+            ["M04", "Secure PIN Setup & Reset", "backend/main.py, setup-secure-pin, reset-secure-pin", "Challenge / HttpOnly Cookie"],
+            ["M05", "Forgot Password Flow", "backend/main.py, forgot-password, reset-password", "OTP Verified"],
+            ["M06", "Continuous Behavioral Auth", "behaviorTracker.ts, continuous_engine.py", "Authenticated"],
+            ["M07", "HTTP 423 Inactivity Lock", "backend/main.py, security.py, SessionLockModal.tsx", "Authenticated"],
+            ["M08", "Zero Trust Policy Engine", "backend/main.py, hybrid_cloud.py, database.py", "PDP / Admin CRUD"],
+            ["M09", "ML Anomaly & CICIDS Classifier", "backend/ml_models.py, backend/models/*", "Auth / Admin Train"],
+            ["M10", "Explainable AI (SHAP-Aligned)", "backend/explainable_ai.py, dashboard/xai/page.tsx", "User / Admin"],
+            ["M11", "Hybrid Cloud Gateway (Scoped)", "backend/hybrid_cloud.py, frontend/src/app/cloud", "Auth / Admin"],
+            ["M12", "Federated Learning Prototype", "backend/federated_learning.py, admin/federated-learning", "Auth / Admin"],
+            ["M13", "User Console & Audit Activities", "dashboard/page.tsx, dashboard/audit/page.tsx", "User Scoped"],
+            ["M14", "Admin SOC Portal & PDF Reports", "admin/*/page.tsx, report_pdf.py, main.py", "Admin HttpOnly Cookie"],
+            ["M15", "Media Check & Data Provenance", "image_classifier.py, DATA_PROVENANCE.md", "Admin / Global"],
+        ],
+    },
 }

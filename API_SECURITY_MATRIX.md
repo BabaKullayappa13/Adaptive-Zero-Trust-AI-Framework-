@@ -4,6 +4,8 @@
 **Classification:** Technical Security Architecture Specification
 **Date:** October 8, 2026
 
+> **Synchronization Note:** For the complete current FastAPI + Next.js BFF endpoint inventory (reflecting hardened authentication on dashboard, control-panel, cloud gateway, federated, and research endpoints), refer to **[docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md)**. In the live hardened codebase, `/api/dashboard/summary`, `/api/zero-trust/control-panel`, `/api/cloud/gateway/telemetry`, `/api/federated/rounds/history`, `/api/policies/audit/stats`, and `/api/research/*` enforce authentication.
+
 ---
 
 ## 1. Executive Summary

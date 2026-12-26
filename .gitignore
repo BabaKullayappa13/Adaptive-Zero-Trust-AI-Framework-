@@ -51,6 +51,8 @@ Thumbs.db
 # Large model binaries / checkpoints (>100MB exceeds GitHub limit; regenerate locally with ml_base_paper_models.py)
 models/*.joblib
 backend/models/model_rf.joblib
+backend/models/model_xgb_rf.joblib
+catboost_info/
 
 # Large raw/split dataset CSVs (>100MB exceeds GitHub limit)
 data/raw/**/*.csv

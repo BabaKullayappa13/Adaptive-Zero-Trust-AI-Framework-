@@ -4,6 +4,8 @@
 **Classification:** Confidential / Technical Compliance Report
 **Date:** October 8, 2026
 
+> **Documentation Synchronization Note:** Updated security & verification documentation now resides in [docs/ZERO_TRUST_SECURITY.md](docs/ZERO_TRUST_SECURITY.md), [docs/AUTHENTICATION_DOCUMENTATION.md](docs/AUTHENTICATION_DOCUMENTATION.md), and [docs/TESTING_AND_VALIDATION.md](docs/TESTING_AND_VALIDATION.md). In particular: (1) all PIN/password hashing uses `bcrypt` with Neon Auth Email OTP for self-service recovery (without `TOTP`), (2) ML classification runs the Phase II 17-class `CICIDS2017` Optuna Soft-Voting Ensemble (`96.72%`), and (3) latest sandboxed `pytest tests/ -q` executed **86 tests** (`83 passed`, `3 [LIVE NEON]` outbound DNS checks blocked offline).
+
 ---
 
 ## 1. Executive Summary

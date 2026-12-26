@@ -21,3 +21,9 @@ httpx>=0.28.1
 pytest>=8.3.4
 pytest-asyncio>=0.25.2
 reportlab>=4.0.0
+xgboost==3.5.0
+lightgbm==4.7.0
+catboost==1.2.10
+optuna==5.1.0
+imbalanced-learn==0.14.2
+matplotlib==3.11.2

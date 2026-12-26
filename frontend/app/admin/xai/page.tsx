@@ -260,7 +260,7 @@ export default function AdminXAIPage() {
                     <p className="mt-1.5 font-mono text-xl font-bold text-slate-100">
                       {aiOverview.feature_count ?? 78}
                     </p>
-                    <p className="mt-1 text-[11px] text-slate-500">{aiOverview.rfe_selected_features_count ?? 15} RFE selected</p>
+                    <p className="mt-1 text-[11px] text-slate-500">{aiOverview.rfe_selected_features_count ?? 82} active engineered</p>
                   </div>
                   <div className="rounded-xl border border-white/10 bg-white/[.02] p-4">
                     <p className="eyebrow">Attack Categories</p>
@@ -331,6 +331,7 @@ export default function AdminXAIPage() {
                           <th className="px-4 py-3 font-semibold">Accuracy</th>
                           <th className="px-4 py-3 font-semibold">Weighted F1</th>
                           <th className="px-4 py-3 font-semibold">Macro F1</th>
+                          <th className="px-4 py-3 font-semibold">OvR ROC-AUC</th>
                           <th className="px-4 py-3 font-semibold">Attack Recall</th>
                           <th className="px-4 py-3 font-semibold">FPR</th>
                           <th className="px-4 py-3 font-semibold">Latency</th>
@@ -343,6 +344,7 @@ export default function AdminXAIPage() {
                             <td className="px-4 py-2.5 font-mono text-cyan-300">{m.accuracy}%</td>
                             <td className="px-4 py-2.5 font-mono text-emerald-300">{m.f1_score}%</td>
                             <td className="px-4 py-2.5 font-mono text-slate-300">{m.macro_f1_score}%</td>
+                            <td className="px-4 py-2.5 font-mono text-violet-300">{m.roc_auc ?? 'N/A'}</td>
                             <td className="px-4 py-2.5 font-mono text-emerald-300">{m.binary_detection?.recall ?? 'N/A'}%</td>
                             <td className="px-4 py-2.5 font-mono text-amber-300">{m.false_positive_rate}%</td>
                             <td className="px-4 py-2.5 font-mono text-slate-400">{m.latency_ms} ms</td>

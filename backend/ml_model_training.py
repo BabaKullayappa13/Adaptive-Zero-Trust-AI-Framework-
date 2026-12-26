@@ -5,6 +5,7 @@ and Isolation Forest behavioral anomaly detector for continuous multi-factor ris
 """
 
 import os
+import sys
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,12 @@ from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import precision_score, recall_score, f1_score, roc_auc_score
 import joblib
+
+_ML_DIR = str(Path(__file__).resolve().parent)
+if _ML_DIR not in sys.path:
+    sys.path.insert(0, _ML_DIR)
+
+import ml_dataset_pipeline  # noqa: E402,F401 - ensures PrefittedSoftVotingEnsemble resolves on joblib.load
 
 EXTENDED_2026_LABELS = {
     "DDoS-HTTP3-RapidReset-2026",
@@ -54,8 +61,10 @@ class MLModelTrainer:
         self.network_imputer: Optional[Any] = None
         self.network_scaler: Optional[Any] = None
         self.network_rfe: Optional[Any] = None
+        self.network_feature_pipeline: Optional[Dict[str, Any]] = None
         self.network_label_encoder: Optional[Any] = None
         self.network_features_meta: Optional[Dict[str, Any]] = None
+        self.network_best_model_name: Optional[str] = None
 
         self.is_trained = False
         self.training_status: str = "untrained"
@@ -74,6 +83,7 @@ class MLModelTrainer:
         imputer_path = self.model_dir / "imputer.joblib"
         scaler_path = self.model_dir / "scaler.joblib"
         rfe_path = self.model_dir / "rfe.joblib"
+        fp_path = self.model_dir / "feature_pipeline.joblib"
         le_path = self.model_dir / "label_encoder.joblib"
         meta_path = self.model_dir / "selected_features.json"
 
@@ -81,8 +91,10 @@ class MLModelTrainer:
         self.network_imputer = None
         self.network_scaler = None
         self.network_rfe = None
+        self.network_feature_pipeline = None
         self.network_label_encoder = None
         self.network_features_meta = None
+        self.network_best_model_name = None
 
         if not best_model_path.exists():
             if self.training_status not in ("training", "training_failed"):
@@ -90,20 +102,19 @@ class MLModelTrainer:
             self.model_loading_status = "Untrained: best_model.joblib artifact not found on disk"
             return
 
-        missing_preprocessors = [
-            p.name for p in (scaler_path, rfe_path) if not p.exists()
-        ]
-        if missing_preprocessors:
+        if not fp_path.exists() and not (scaler_path.exists() and rfe_path.exists()):
             self.training_status = "model_unavailable"
-            self.model_loading_status = (
-                f"Artifact incomplete: missing {', '.join(missing_preprocessors)}"
-            )
+            self.model_loading_status = "Artifact incomplete: missing feature_pipeline.joblib or scaler/rfe artifacts"
             return
 
         try:
             self.network_model = joblib.load(best_model_path)
-            self.network_scaler = joblib.load(scaler_path)
-            self.network_rfe = joblib.load(rfe_path)
+            if scaler_path.exists():
+                self.network_scaler = joblib.load(scaler_path)
+            if rfe_path.exists():
+                self.network_rfe = joblib.load(rfe_path)
+            if fp_path.exists():
+                self.network_feature_pipeline = joblib.load(fp_path)
             if imputer_path.exists():
                 self.network_imputer = joblib.load(imputer_path)
             if le_path.exists():
@@ -113,12 +124,16 @@ class MLModelTrainer:
                 with open(meta_path, "r", encoding="utf-8") as f:
                     self.network_features_meta = json.load(f)
 
+            eval_data = self.get_evaluation_metrics()
+            if isinstance(eval_data, dict):
+                self.network_best_model_name = eval_data.get("best_model")
+
+            pipeline_desc = "Engineered-82 + Imputer" if self.network_feature_pipeline else "Scaler + RFE-15"
+            model_tag = self.network_best_model_name or type(self.network_model).__name__
             self.training_status = "trained"
             self.training_error = None
-            self.model_loading_status = (
-                f"Loaded & Verified ({type(self.network_model).__name__} + Scaler + RFE)"
-            )
-            print(f"[MLModelTrainer] Loaded trained 17-class CICIDS2017 classifier: {best_model_path.name}")
+            self.model_loading_status = f"Loaded & Verified ({model_tag} | {pipeline_desc})"
+            print(f"[MLModelTrainer] Loaded trained 17-class CICIDS2017 classifier: {model_tag} ({best_model_path.name})")
         except Exception as e:
             self.network_model = None
             self.training_status = "model_unavailable"
@@ -151,7 +166,7 @@ class MLModelTrainer:
             test_csv = data_root / "test" / "test.csv"
             if not (train_csv.exists() and val_csv.exists() and test_csv.exists()):
                 pipeline = MLDatasetPipeline(data_root=str(data_root), models_dir=str(self.model_dir))
-                pipeline.run()
+                pipeline.run_pipeline()
 
             benchmark = MLBasePaperBenchmark(data_root=str(data_root), models_dir=str(self.model_dir))
             benchmark.train_all_models()
@@ -175,7 +190,9 @@ class MLModelTrainer:
             status_code = "training"
         elif self.training_status == "training_failed":
             status_code = "training_failed"
-        elif self.network_model is not None and self.network_scaler is not None and self.network_rfe is not None:
+        elif self.network_model is not None and (
+            self.network_feature_pipeline is not None or (self.network_scaler is not None and self.network_rfe is not None)
+        ):
             status_code = "trained"
         elif (self.model_dir / "best_model.joblib").exists():
             status_code = "model_unavailable"
@@ -191,9 +208,9 @@ class MLModelTrainer:
         }
         best_name = eval_data.get("best_model") if has_eval else None
         model_display_name = (
-            f"{best_name} (HistGradientBoosting 17-Class)"
-            if best_name == "Gradient Boosting"
-            else (best_name or (type(self.network_model).__name__ if self.network_model is not None else "Not Loaded"))
+            f"{best_name} (17-Class CICIDS2017)"
+            if best_name
+            else (type(self.network_model).__name__ if self.network_model is not None else "Not Loaded")
         )
 
         return {
@@ -371,7 +388,9 @@ class MLModelTrainer:
             if self.network_model is None:
                 self._load_network_threat_model()
 
-            if self.network_model is None or self.network_scaler is None or self.network_rfe is None:
+            if self.network_model is None or (
+                self.network_feature_pipeline is None and (self.network_scaler is None or self.network_rfe is None)
+            ):
                 return {
                     "threat_detected": True,
                     "threat_probability": 0.85,
@@ -385,7 +404,11 @@ class MLModelTrainer:
             if arr.ndim == 1:
                 arr = arr.reshape(1, -1)
 
-            expected_feats = len(self.network_features_meta.get("original_features", [])) if self.network_features_meta else 78
+            expected_feats = (
+                len(self.network_feature_pipeline.get("raw_feature_names", []))
+                if self.network_feature_pipeline
+                else (len(self.network_features_meta.get("original_features", [])) if self.network_features_meta else 78)
+            )
             if arr.shape[1] < expected_feats:
                 arr = np.pad(arr, ((0, 0), (0, expected_feats - arr.shape[1])), mode="constant")
             elif arr.shape[1] > expected_feats:
@@ -397,11 +420,19 @@ class MLModelTrainer:
             else:
                 arr = np.nan_to_num(arr, nan=0.0)
 
-            flow_scaled = self.network_scaler.transform(arr)
-            flow_rfe = self.network_rfe.transform(flow_scaled)
+            if self.network_feature_pipeline is not None:
+                flow_features_final, _ = ml_dataset_pipeline.engineer_network_features(
+                    arr,
+                    self.network_feature_pipeline["raw_feature_names"],
+                    self.network_feature_pipeline["clean_feature_indices"],
+                )
+            else:
+                flow_scaled = self.network_scaler.transform(arr)
+                flow_features_final = self.network_rfe.transform(flow_scaled)
 
-            pred_idx = int(self.network_model.predict(flow_rfe)[0])
-            probs = self.network_model.predict_proba(flow_rfe)[0]
+            pred_raw = self.network_model.predict(flow_features_final)
+            pred_idx = int(np.asarray(pred_raw).ravel()[0])
+            probs = np.asarray(self.network_model.predict_proba(flow_features_final)[0], dtype=np.float64)
 
             if self.network_label_encoder is not None:
                 classes = [str(c) for c in self.network_label_encoder.classes_]
@@ -428,6 +459,7 @@ class MLModelTrainer:
             )
 
             risk_score = round(attack_prob * 100.0, 1)
+            model_label = self.network_best_model_name or type(self.network_model).__name__
             return {
                 "threat_detected": bool(predicted_label.upper() != "BENIGN" or attack_prob > 0.5),
                 "predicted_label": predicted_label,
@@ -435,7 +467,7 @@ class MLModelTrainer:
                 "threat_probability": round(attack_prob, 4),
                 "risk_score": risk_score,
                 "top_predictions": top_predictions,
-                "model_used": "GradientBoosting (CICIDS2017)",
+                "model_used": f"{model_label} (CICIDS2017)",
             }
         except Exception as e:
             print(f"[MLModelTrainer] Network threat prediction error (failing secure): {e}")

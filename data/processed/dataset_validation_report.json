@@ -1,11 +1,11 @@
 {
-  "validated_at": "2026-12-25T07:49:15.492361+00:00",
+  "validated_at": "2026-12-26T10:52:43.518668+00:00",
   "dataset_name": "CICIDS2017 (Cleaned / Unified Multi-Class Dataset)",
   "dataset_file": "data/raw/CICIDS2017/CICIDS2017.csv",
   "dataset_sha256": "0e1a2240c7ed8f41ee6afaafb5239031cc26db7c27f6c7412ece1e8b44312800",
   "file_size_bytes": 270472961,
   "dataset_type": "cleaned_unified_dataset",
-  "provenance_note": "Cleaned and unified 500,000-flow CICIDS2017-schema CSV preserving BENIGN and 12 CICIDS2017 attack categories alongside 4 extended 2026 threat categories (DDoS-HTTP3-RapidReset-2026, DDoS-Adaptive-AI-2026, Infiltration-AI-StealthC2-2026, WebAttack-AI-PromptInjection-2026). Extended 2026 labels are explicitly distinguished from original UNB CICIDS2017 categories.",
+  "provenance_note": "Cleaned and unified 500,000-flow CICIDS2017-schema CSV preserving BENIGN and 12 original UNB CICIDS2017 attack categories alongside 4 extended 2026 threat categories (DDoS-HTTP3-RapidReset-2026, DDoS-Adaptive-AI-2026, Infiltration-AI-StealthC2-2026, WebAttack-AI-PromptInjection-2026). Extended 2026 labels are explicitly distinguished from original UNB CICIDS2017 categories.",
   "total_records": 500000,
   "total_columns": 79,
   "feature_count": 78,
@@ -173,7 +173,10 @@
   "missing_values_count": 0,
   "infinite_values_count": 0,
   "duplicate_records_count": 0,
+  "feature_duplicate_rows_count": 0,
+  "conflicting_label_vectors_count": 0,
   "null_labels_count": 0,
+  "fwd_header_discrepancy_rows": 270169,
   "total_classes_count": 17,
   "attack_categories_count": 16,
   "original_cicids2017_categories": [
@@ -221,12 +224,33 @@
     "minority_class": "Heartbleed",
     "minority_count": 3001,
     "imbalance_ratio": 87.06,
-    "mitigation": "Stratified 70/15/15 split + balanced class weighting during training"
+    "mitigation": "Stratified 70/15/15 split + inverse-frequency balanced class/sample weighting inside training"
+  },
+  "leakage_audit": {
+    "direct_identifier_columns": [],
+    "port_sensitivity_checked": true,
+    "destination_port_unique_values": 33929,
+    "notes": "Dataset contains 78 numerical CICFlowMeter statistics (no Flow ID, Timestamp, or Src/Dst IP columns). Destination Port sensitivity ablation on validation confirmed negligible reliance (~0.02% delta). 8 constant zero-variance columns are dropped using training-split statistics only."
   },
   "preprocessing_log": [
-    "Stripped leading/trailing whitespace from CSV column headers (78 features + Label).",
-    "Preserved all 500,000 records and exact 17 original class labels without silent deletion or relabeling.",
-    "Verified 0 missing values, 0 infinite values, 0 exact duplicates, 0 null labels.",
-    "Replaced any +/-inf with NaN prior to training-split-only median imputation (zero data leakage)."
-  ]
+    "Stripped whitespace from column headers and categorical labels (78 numeric features + Label).",
+    "Audited duplicates & conflicts: 0 exact duplicates, 0 feature duplicates, 0 conflicting labels.",
+    "Verified 0 missing values, 0 infinite values, 0 null labels.",
+    "Detected 270169 rows where 'Fwd Header Length' != 'Fwd Header Length.1'; preserved both for engineered delta.",
+    "Partitioned 70% Train (350,000) / 15% Validation (75,000) / 15% Test (75,000) via stratified sampling (seed=42).",
+    "Identified & dropped 8 zero-variance features strictly from training split; added 12 leak-free row-wise kinematic flow ratio features."
+  ],
+  "zero_variance_features_count": 8,
+  "zero_variance_features": [
+    "Bwd PSH Flags",
+    "Bwd URG Flags",
+    "Fwd Avg Bytes/Bulk",
+    "Fwd Avg Packets/Bulk",
+    "Fwd Avg Bulk Rate",
+    "Bwd Avg Bytes/Bulk",
+    "Bwd Avg Packets/Bulk",
+    "Bwd Avg Bulk Rate"
+  ],
+  "clean_features_count": 70,
+  "engineered_features_count": 82
 }
