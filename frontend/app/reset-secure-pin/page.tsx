@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
+import { getAuthErrorMessage, getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 function ResetSecurePinContent() {
@@ -78,7 +78,7 @@ function ResetSecurePinContent() {
           sessionStorage.setItem('azt_pin_recovery_resend_at', String(Date.now() + waitSeconds * 1000))
         }
       }
-      setLocalError(err?.message || 'Unable to send a new verification code. Please try again.')
+      setLocalError(getAuthErrorMessage(err, 'Unable to send a new verification code. Please try again.'))
     } finally {
       resendInFlight.current = false
       setResending(false)
@@ -100,7 +100,7 @@ function ResetSecurePinContent() {
       setLocalSuccess(res?.message || 'Identity verified. Create your new Secure PIN.')
       setStep('CREATE_PIN')
     } catch (err: any) {
-      setLocalError(err?.message || 'Unable to verify the code. Please try again.')
+      setLocalError(getAuthErrorMessage(err, 'Unable to verify the code. Please try again.'))
     } finally {
       setVerifyingOtp(false)
     }
@@ -138,7 +138,7 @@ function ResetSecurePinContent() {
         router.replace('/auth/login')
       }, 1500)
     } catch (err: any) {
-      const msg = err.message || 'Authentication failed. Please verify your identity again.'
+      const msg = getAuthErrorMessage(err, 'Authentication failed. Please verify your identity again.')
       setLocalError(msg)
       if (msg.toLowerCase().includes('authentication failed') || msg.toLowerCase().includes('expired')) {
         setStep('VERIFY_OTP')

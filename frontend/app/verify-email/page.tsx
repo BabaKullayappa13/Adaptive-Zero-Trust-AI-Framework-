@@ -12,7 +12,7 @@ function VerifyEmailContent() {
   const initialEmail = searchParams.get('email') || ''
   const token = searchParams.get('token') || ''
   
-  const { verifyEmail, resendEmailVerification, isLoading } = useAuthStore()
+  const { verifyEmail, resendEmailVerification, checkVerification, isLoading } = useAuthStore()
 
   const [email, setEmail] = useState(initialEmail)
   const [code, setCode] = useState('')
@@ -21,6 +21,8 @@ function VerifyEmailContent() {
   const [cooldown, setCooldown] = useState(0)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isResending, setIsResending] = useState(false)
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false)
+  const [statusBlocked, setStatusBlocked] = useState(false)
   const [verifiedSuccess, setVerifiedSuccess] = useState(false)
 
   // Resend cooldown countdown timer
@@ -30,6 +32,39 @@ function VerifyEmailContent() {
       return () => clearTimeout(timer)
     }
   }, [cooldown])
+
+  // Show the server-authoritative verification state when the page loads or is refreshed.
+  useEffect(() => {
+    if (token || !initialEmail) return
+    let cancelled = false
+    const loadStatus = async () => {
+      setIsCheckingStatus(true)
+      try {
+        const status = await checkVerification(initialEmail)
+        if (cancelled) return
+        if (status.status === 'SUCCESS' && status.email_verified) {
+          setVerifiedSuccess(true)
+          setLocalSuccess(status.message || 'This email address is already verified. Please sign in.')
+        } else if (
+          status.status === 'ACCOUNT_UNAVAILABLE' ||
+          status.status === 'ACCOUNT_CONFLICT' ||
+          status.status === 'NOT_FOUND' ||
+          status.status === 'REGISTRATION_INCOMPLETE'
+        ) {
+          setStatusBlocked(true)
+          setLocalError(status.message || 'Verification status could not be confirmed. Please register again or contact an administrator.')
+        }
+      } catch {
+        // Leave the pending state visible; verify and resend still enforce server-side checks.
+      } finally {
+        if (!cancelled) setIsCheckingStatus(false)
+      }
+    }
+    void loadStatus()
+    return () => {
+      cancelled = true
+    }
+  }, [initialEmail, token, checkVerification])
 
   // Fallback: If a token parameter is provided via email link, handle transparently
   useEffect(() => {
@@ -41,7 +76,7 @@ function VerifyEmailContent() {
         try {
           const verifiedEmail = (email || initialEmail).trim()
           const res = await verifyEmail(verifiedEmail, undefined, token)
-          if (res.success || res.email_verified) {
+          if (res.success === true && res.email_verified === true) {
             setVerifiedSuccess(true)
             if (res.pin_setup_token) {
               setLocalSuccess('Email verified successfully.\nRedirecting to Secure PIN setup...')
@@ -84,7 +119,7 @@ function VerifyEmailContent() {
     try {
       const verifiedEmail = email.trim()
       const res = await verifyEmail(verifiedEmail, code.trim())
-      if (res.success || res.email_verified) {
+      if (res.success === true && res.email_verified === true) {
         setVerifiedSuccess(true)
         if (res.pin_setup_token) {
           setLocalSuccess('Email verified successfully.\nRedirecting to Secure PIN setup...')
@@ -120,7 +155,7 @@ function VerifyEmailContent() {
       setLocalError('Please enter your registered email address.')
       return
     }
-    if (cooldown > 0 || isResending) return
+    if (cooldown > 0 || isResending || verifiedSuccess) return
 
     setIsResending(true)
     setLocalError('')
@@ -128,7 +163,11 @@ function VerifyEmailContent() {
 
     try {
       const res = await resendEmailVerification(email.trim())
-      if (res.success || res.status === 'SUCCESS') {
+
+      if (res.status === 'ALREADY_VERIFIED' || (res.email_verified === true && res.status !== 'SUCCESS')) {
+        setVerifiedSuccess(true)
+        setLocalSuccess(res.message || 'This email address is already verified in Neon Auth. Please sign in.')
+      } else if (res.success === true && res.status === 'SUCCESS' && res.email_verified !== true) {
         const cooldownSeconds =
           typeof res.cooldown_seconds === 'number' && res.cooldown_seconds > 0 ? res.cooldown_seconds : 30
         setLocalSuccess(res.message || 'Verification code sent. Check your email.')
@@ -139,12 +178,7 @@ function VerifyEmailContent() {
     } catch (err: any) {
       const waitSeconds = getRetryAfterSeconds(err)
       if (waitSeconds) setCooldown(waitSeconds)
-      const msg = err?.message || ''
-      if (msg.includes('wait') || msg.includes('cooldown') || msg.includes('429')) {
-        setLocalError(msg)
-      } else {
-        setLocalError('Unable to send verification code. Please try again later.')
-      }
+      setLocalError(err?.message || 'Unable to send verification code. Please try again later.')
     } finally {
       setIsResending(false)
     }
@@ -197,9 +231,19 @@ function VerifyEmailContent() {
               </div>
               <h2 className="text-2xl font-bold text-slate-100">Verify your email</h2>
               <p className="mt-2 text-xs text-slate-400 leading-relaxed">
-                We&apos;ve sent a verification code to your email address.
-                <br />
-                Enter the verification code below to verify your account.
+                {verifiedSuccess ? (
+                  'Your email address is confirmed. Continue to sign in to access your account.'
+                ) : isCheckingStatus ? (
+                  'Checking the current verification status with Neon Auth...'
+                ) : statusBlocked ? (
+                  'Verification cannot continue for this email address. Review the message below.'
+                ) : (
+                  <>
+                    We&apos;ve sent a verification code to your email address.
+                    <br />
+                    Enter the verification code below to verify your account.
+                  </>
+                )}
               </p>
             </div>
 
@@ -256,7 +300,7 @@ function VerifyEmailContent() {
 
               <button
                 type="submit"
-                disabled={isLoading || isSubmitting || !email || !code || verifiedSuccess}
+                disabled={isLoading || isSubmitting || isCheckingStatus || !email || !code || verifiedSuccess}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed shadow-lg shadow-cyan-400/20"
               >
                 {isSubmitting ? (
@@ -286,8 +330,15 @@ function VerifyEmailContent() {
             </div>
 
             <div className="mt-4 text-center">
-              <Link href="/auth/login" className="text-xs text-slate-500 hover:text-slate-300">
-                Back to Sign In
+              <Link
+                href="/auth/login"
+                className={`text-xs ${
+                  verifiedSuccess
+                    ? 'font-semibold text-cyan-300 hover:text-cyan-200'
+                    : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                {verifiedSuccess ? 'Continue to Sign In' : 'Back to Sign In'}
               </Link>
             </div>
           </div>

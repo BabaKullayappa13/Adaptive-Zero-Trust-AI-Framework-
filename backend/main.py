@@ -44,7 +44,14 @@ from env_config import (
     normalize_origin,
     normalize_url,
     normalize_url_list,
-    validate_callback_url,
+)
+from auth_callback import (
+    environment_is_production,
+    is_local_origin,
+    origin_of,
+    primary_origin,
+    resolve_callback_url,
+    trusted_origins,
 )
 from password_reset import PasswordResetService
 from pdf_report import build_activity_statement_pdf, format_audit_reason_en, format_timestamp_ist
@@ -115,11 +122,22 @@ def _check_pin_enrollment_eligibility(
     return True, deadline
 
 NEON_AUTH_URL = first_env_url("NEON_AUTH_URL", "NEON_AUTH_BASE_URL", "NEXT_PUBLIC_NEON_AUTH_URL")
-FRONTEND_URL = normalize_url(os.getenv("FRONTEND_URL")) or "http://localhost:3000"
+FRONTEND_URLS: List[str] = []
+for _frontend_raw in normalize_url_list(os.getenv("FRONTEND_URL")) + normalize_url_list(os.getenv("APP_URL")):
+    _frontend_origin = normalize_origin(_frontend_raw)
+    if _frontend_origin and _frontend_origin not in FRONTEND_URLS:
+        FRONTEND_URLS.append(_frontend_origin)
+FRONTEND_URL = primary_origin(FRONTEND_URLS, production=environment_is_production()) or "http://localhost:3000"
 _resend_cooldowns: Dict[str, datetime] = {}
 logger = logging.getLogger("adaptive_zero_trust.auth")
 
-REGISTRATION_CALLBACK_PATH = "/verify-email"
+# Neon Auth emails link to /login after verification; the app's own OTP entry
+# screen stays on /verify-email, which is also accepted from explicit callers.
+REGISTRATION_CALLBACK_PATH = "/login"
+REGISTRATION_CALLBACK_PATHS = ("/login", "/verify-email")
+EMAIL_VERIFICATION_ROUTE = "/verify-email"
+PASSWORD_RESET_ROUTE = "/auth/reset-password"
+PIN_RESET_ROUTE = "/reset-secure-pin"
 PIN_RESET_SESSION_PURPOSE = "PIN_RESET_SESSION"
 PIN_RESET_COOKIE_NAME = "pin_reset_session"
 PIN_RECOVERY_PENDING_COOKIE_NAME = "pin_recovery_session"
@@ -377,9 +395,9 @@ _default_origins = (
 )
 _origins_env = clean_env_value(os.getenv("ALLOWED_ORIGINS")) or _default_origins
 ALLOWED_ORIGINS = normalize_url_list(_origins_env)
-_frontend_url_env = normalize_url(os.getenv("FRONTEND_URL")) or normalize_url(os.getenv("APP_URL"))
-if _frontend_url_env and _frontend_url_env not in ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS.append(_frontend_url_env)
+for _frontend_url_env in FRONTEND_URLS:
+    if _frontend_url_env and _frontend_url_env not in ALLOWED_ORIGINS:
+        ALLOWED_ORIGINS.append(_frontend_url_env)
 if not ALLOWED_ORIGINS:
     ALLOWED_ORIGINS = normalize_url_list(_default_origins)
 
@@ -594,52 +612,97 @@ def _bearer_identity_mismatch(request: Request, email_clean: str, user_id: Optio
     return False
 
 
-def _allowed_frontend_origins(request: Optional[Request] = None) -> List[str]:
+def _is_dev_environment() -> bool:
+    return not environment_is_production()
+
+
+def _configured_frontend_origins() -> List[str]:
+    frontend_candidates: List[str] = [value for value in [*FRONTEND_URLS, FRONTEND_URL] if value]
+    frontend_origins = {origin for origin in (normalize_origin(value) for value in frontend_candidates) if origin}
+    backend_origins = set()
+    for name in ("BACKEND_API_URL", "NEXT_PUBLIC_API_URL"):
+        for raw in normalize_url_list(os.getenv(name)):
+            origin = normalize_origin(raw)
+            if origin:
+                backend_origins.add(origin)
+
     origins: List[str] = []
-    for candidate in list(ALLOWED_ORIGINS) + [FRONTEND_URL]:
+    for candidate in [*list(ALLOWED_ORIGINS), *frontend_candidates]:
         origin = normalize_origin(candidate)
-        if origin and origin not in origins:
-            origins.append(origin)
-    if request is not None and _is_dev_environment():
-        req_origin = normalize_origin(request.headers.get("origin"))
-        if req_origin and re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", req_origin, re.IGNORECASE):
-            if req_origin not in origins:
-                origins.append(req_origin)
+        if not origin or origin in origins:
+            continue
+        # The API host listed in ALLOWED_ORIGINS is never a valid frontend redirect target.
+        if origin in backend_origins and origin not in frontend_origins:
+            continue
+        origins.append(origin)
     return origins
 
 
-def _is_dev_environment() -> bool:
-    return (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower() not in ("production", "prod")
+def _frontend_origin_candidates() -> List[str]:
+    return [value for value in [*FRONTEND_URLS, FRONTEND_URL] if value]
 
 
-def _resolve_registration_callback_url(request: Request, requested: Optional[str]) -> Optional[str]:
-    """Validate an optional callback URL; OTP-code registrations omit callbackURL entirely."""
-    requested_value = requested.strip() if isinstance(requested, str) else requested
-    if not requested_value:
-        return None
-    normalized, reason = validate_callback_url(
-        requested_value,
-        _allowed_frontend_origins(request),
-        expected_path=REGISTRATION_CALLBACK_PATH,
+def _allowed_frontend_origins(request: Optional[Request] = None) -> List[str]:
+    return trusted_origins(
+        _configured_frontend_origins(),
+        production=environment_is_production(),
+        request_origin=request.headers.get("origin") if request is not None else None,
     )
-    if not normalized:
-        raise HTTPException(status_code=400, detail=f"Invalid callback URL: {reason}")
-    return normalized
+
+
+def _primary_frontend_origin(request: Optional[Request] = None) -> str:
+    return primary_origin(
+        _configured_frontend_origins(),
+        production=environment_is_production(),
+        frontend_origins=_frontend_origin_candidates(),
+        request_origin=request.headers.get("origin") if request is not None else None,
+    )
+
+
+def _neon_auth_headers(origin: Optional[str]) -> Dict[str, str]:
+    """Headers Neon Auth requires for origin-checked server-to-server requests."""
+    headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+    if origin:
+        headers["Origin"] = origin
+    return headers
+
+
+def _resolve_registration_callback_url(request: Request, requested: Optional[str]) -> tuple[str, str]:
+    """Resolve the absolute callback URL and matching Origin for Neon Auth sign-up."""
+    callback_url, reason = resolve_callback_url(
+        path=REGISTRATION_CALLBACK_PATH,
+        configured_origins=_configured_frontend_origins(),
+        production=environment_is_production(),
+        frontend_origins=_frontend_origin_candidates(),
+        request_origin=request.headers.get("origin"),
+        requested=requested,
+        allowed_paths=REGISTRATION_CALLBACK_PATHS,
+    )
+    if not callback_url:
+        if isinstance(requested, str) and requested.strip():
+            raise HTTPException(status_code=400, detail=f"Invalid callback URL: {reason}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Frontend callback URL is not configured for this environment. {reason}",
+        )
+    return callback_url, origin_of(callback_url)
 
 
 def _resolve_frontend_callback_url(request: Request, path: str = REGISTRATION_CALLBACK_PATH) -> str:
     """Build a validated absolute frontend URL for flows (such as email links) that require a redirect."""
-    origins = _allowed_frontend_origins(request)
-    preferred = normalize_origin(FRONTEND_URL)
-    candidates = ([preferred] if preferred in origins else []) + [o for o in origins if o != preferred]
-    for origin in candidates:
-        normalized, _ = validate_callback_url(f"{origin}{path}", origins, expected_path=path)
-        if normalized:
-            return normalized
-    raise HTTPException(
-        status_code=503,
-        detail="Frontend callback URL is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+    callback_url, reason = resolve_callback_url(
+        path=path,
+        configured_origins=_configured_frontend_origins(),
+        production=environment_is_production(),
+        frontend_origins=_frontend_origin_candidates(),
+        request_origin=request.headers.get("origin"),
     )
+    if not callback_url:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Frontend callback URL is not configured for this environment. {reason}",
+        )
+    return callback_url
 
 
 def _parse_retry_after_header(resp: Any) -> Optional[int]:
@@ -669,26 +732,44 @@ def _neon_error_details(resp: Any) -> tuple[str, str]:
     return code, message
 
 
-def _map_neon_recovery_otp_error(resp: Any, default_msg: str, *, stage: str) -> tuple[int, str, Optional[int]]:
-    """Map Neon Auth recovery OTP errors without misreporting cooldown/configuration failures as invalid codes."""
+def _neon_service_unavailable(exc: Exception, default_msg: str) -> HTTPException:
+    """Log Neon connectivity diagnostics server-side and return a safe, non-sensitive 502 error."""
+    diag = classify_neon_error(exc, NEON_AUTH_URL)
+    logger.warning("Neon Auth request failed (category=%s): %s", diag["category"], diag["message"])
+    return HTTPException(status_code=502, detail=default_msg)
+
+
+def _map_neon_email_otp_error(resp: Any, default_msg: str, *, stage: str) -> tuple[int, str, Optional[int]]:
+    """Map Neon Auth Email OTP errors without misreporting cooldown/configuration failures as invalid codes."""
     err_code, raw_msg = _neon_error_details(resp)
     lowered = raw_msg.lower()
     status_code = int(getattr(resp, "status_code", 400) or 400)
     retry_after = _parse_retry_after_header(resp)
 
-    if "origin" in lowered or "callback" in lowered or err_code in ("INVALID_ORIGIN", "INVALID_CALLBACK_URL"):
-        logger.warning("Neon Auth rejected request configuration (status=%s code=%s)", status_code, err_code or "unknown")
-        fallback = (
-            "Unable to send verification code right now. Please try again later."
-            if stage == "send"
-            else "Unable to verify verification code right now. Please try again later."
+    if (
+        "origin" in lowered
+        or "callback" in lowered
+        or "redirect" in lowered
+        or err_code in ("INVALID_ORIGIN", "INVALID_CALLBACK_URL", "MISSING_ORIGIN", "INVALID_REDIRECT_URL")
+    ):
+        logger.warning(
+            "Neon Auth rejected frontend origin configuration (stage=%s status=%s code=%s)",
+            stage,
+            status_code,
+            err_code or "unknown",
         )
-        return 502, default_msg or fallback, None
+        return (
+            502,
+            "Authentication provider rejected the application origin. "
+            "Verify the frontend origin is listed in the Neon Auth allowed domains configuration.",
+            None,
+        )
 
     is_rate_limited = (
         status_code == 429
         or "TOO_MANY" in err_code
         or "RATE_LIMIT" in err_code
+        or "COOLDOWN" in err_code
         or "too many" in lowered
         or "rate limit" in lowered
         or "cooldown" in lowered
@@ -720,6 +801,59 @@ def _map_neon_recovery_otp_error(resp: Any, default_msg: str, *, stage: str) -> 
     if status_code >= 500:
         return 502, default_msg, None
     return 400, "Invalid verification code. Please try again.", None
+
+
+async def _fetch_neon_auth_user(conn: DatabaseConnection, email: str) -> Optional[Dict[str, Any]]:
+    """Read the authoritative Neon Auth identity for an email address from the shared schema."""
+    if not db_manager.is_postgres:
+        return None
+    try:
+        res = await conn.execute(
+            'SELECT id, email, "emailVerified" FROM neon_auth."user" WHERE LOWER(email) = %s LIMIT 1',
+            ((email or "").strip().lower(),),
+        )
+        row = await res.fetchone()
+    except Exception as exc:
+        await conn.rollback()
+        logger.warning("Unable to read Neon Auth identity state (%s)", type(exc).__name__)
+        return None
+    if not row:
+        return None
+    return {
+        "id": str(row[0]),
+        "email": str(row[1] or "").strip().lower(),
+        "email_verified": bool(row[2]),
+    }
+
+
+async def _dispatch_neon_email_verification_otp(email: str, origin: Optional[str]) -> None:
+    """Ask Neon Auth to send a fresh verification OTP and require provider acceptance."""
+    if not NEON_AUTH_URL:
+        raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured.")
+    try:
+        async with create_resilient_async_client(timeout=12.0) as client:
+            resp = await client.post(
+                f"{NEON_AUTH_URL}/email-otp/send-verification-otp",
+                json={"email": email, "type": "email-verification"},
+                headers=_neon_auth_headers(origin),
+            )
+            if resp.status_code not in (200, 201):
+                status_out, msg_out, retry_after = _map_neon_email_otp_error(
+                    resp,
+                    "Unable to send verification code. Please try again later.",
+                    stage="send",
+                )
+                raise HTTPException(
+                    status_code=status_out,
+                    detail=msg_out,
+                    headers={"Retry-After": str(retry_after)} if retry_after else None,
+                )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _neon_service_unavailable(
+            exc, "Unable to send verification code right now. Please try again later."
+        )
 
 
 def _set_auth_cookie(response: JSONResponse, key: str, value: str, max_age: int, request: Request) -> None:
@@ -771,15 +905,15 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
     """
     Register a new user:
     1. Enforce IP & email rate limits and strong password policy
-    2. Validate unique email
-    3. Register user & dispatch real verification email via Neon Auth
-    4. Store user account in database with email_verified = FALSE
+    2. Reject identities that already exist locally or in Neon Auth
+    3. Create or resume the Neon Auth identity and require provider acceptance
+    4. Store the application account with email_verified = FALSE
     """
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
 
-    # Optional callbackURL is validated against trusted frontend origins before any provider call.
-    callback_url = _resolve_registration_callback_url(request, req.callback_url or req.callbackURL)
+    # Callback URL and Origin are validated against trusted frontend origins before any provider call.
+    callback_url, neon_origin = _resolve_registration_callback_url(request, req.callback_url or req.callbackURL)
 
     await enforce_rate_limit(f"register:ip:{ip_address}", "register")
     await enforce_rate_limit(f"register:email:{email_clean}", "register")
@@ -788,14 +922,42 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
     if not is_pwd_ok:
         raise HTTPException(status_code=400, detail=pwd_msg)
 
-    # 1. Check if user already exists in database
-    existing = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
-    if await existing.fetchone():
-        raise HTTPException(status_code=409, detail="An account with this email address already exists.")
+    if not NEON_AUTH_URL:
+        raise HTTPException(
+            status_code=503,
+            detail="Neon Auth service URL is not configured. Email verification cannot be sent.",
+        )
 
-    user_id = str(uuid.uuid4())
+    # 1. Existing application account
+    existing = await conn.execute("SELECT id, email_verified FROM users WHERE email = %s", (email_clean,))
+    existing_row = await existing.fetchone()
+    if existing_row:
+        if existing_row[1]:
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email address already exists. Please sign in.",
+            )
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "An account with this email address already exists but is not verified. "
+                "Open the email verification page to request a new verification code."
+            ),
+        )
+
+    # 2. Existing Neon Auth identity. Neon Auth answers duplicate sign-ups with a
+    #    synthetic 200 and sends no email, so verified duplicates must be rejected first.
+    neon_existing = await _fetch_neon_auth_user(conn, email_clean)
+    if neon_existing and neon_existing["email_verified"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "An account with this email address already exists. "
+                "Please use a different email address or contact an administrator."
+            ),
+        )
+
     pwd_hash = hash_password(req.password)
-    
     pin_hash = None
     pin_configured = False
     if req.secret_pin:
@@ -805,23 +967,30 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
         pin_hash = hash_secret_pin(req.secret_pin)
         pin_configured = True
 
-    # 2. Register with real Neon Auth. OTP-code registrations intentionally omit callbackURL:
-    # Neon Auth sends the verification code during sign-up, and the frontend owns the redirect to
-    # /verify-email, so no unvalidated callback destination ever reaches the provider.
-    if NEON_AUTH_URL:
+    user_id = str(uuid.uuid4())
+    resumed_existing_neon = bool(neon_existing)
+
+    if neon_existing:
+        # Unverified Neon Auth identity without an application account (an interrupted
+        # earlier registration). Resume it with a fresh OTP instead of duplicating it.
+        user_id = neon_existing["id"]
+        await _dispatch_neon_email_verification_otp(email_clean, neon_origin)
+        dispatch_message = f"Verification code sent to {email_clean}. Please check your inbox."
+    else:
+        # 3. Register with real Neon Auth using a validated absolute callbackURL and Origin.
+        # Neon Auth rejects requests that omit both (MISSING_ORIGIN / INVALID_CALLBACK_URL).
         try:
             async with create_resilient_async_client(timeout=12.0) as client:
                 signup_payload: Dict[str, Any] = {
                     "email": email_clean,
                     "password": req.password,
                     "name": req.name or "Security Operator",
+                    "callbackURL": callback_url,
                 }
-                if callback_url:
-                    signup_payload["callbackURL"] = callback_url
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/sign-up/email",
                     json=signup_payload,
-                    headers={"Content-Type": "application/json"},
+                    headers=_neon_auth_headers(neon_origin),
                 )
                 if resp.status_code not in (200, 201):
                     err_code, err_msg = _neon_error_details(resp)
@@ -833,38 +1002,71 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
                     ):
                         raise HTTPException(status_code=409, detail="An account with this email address already exists.")
                     if (
-                        err_code in ("INVALID_CALLBACK_URL", "INVALID_ORIGIN")
+                        err_code in ("INVALID_CALLBACK_URL", "INVALID_ORIGIN", "MISSING_ORIGIN")
                         or "callback" in lowered
-                        or "invalid origin" in lowered
+                        or "origin" in lowered
                     ):
                         logger.warning(
-                            "Neon Auth rejected registration callback configuration (status=%s code=%s)",
+                            "Neon Auth rejected registration origin configuration (status=%s code=%s origin=%s)",
                             resp.status_code,
                             err_code or "unknown",
+                            neon_origin or "unresolved",
                         )
                         raise HTTPException(
-                            status_code=400,
-                            detail="Invalid callback URL. Verify the callback URL and the Neon Auth allowed domains configuration.",
+                            status_code=502,
+                            detail=(
+                                "Authentication provider rejected the application origin. "
+                                "Verify the frontend origin is listed in the Neon Auth allowed domains configuration."
+                            ),
                         )
                     if resp.status_code >= 500:
                         raise HTTPException(status_code=502, detail="Authentication service is temporarily unavailable. Please try again.")
+                    logger.warning(
+                        "Neon Auth rejected registration (status=%s code=%s)",
+                        resp.status_code,
+                        err_code or "unknown",
+                    )
                     if "password" in lowered:
-                        raise HTTPException(status_code=400, detail=err_msg or "Password does not meet security requirements.")
+                        raise HTTPException(status_code=400, detail="Password does not meet security requirements.")
                     raise HTTPException(
                         status_code=400,
-                        detail=err_msg or "Registration failed. Please check your details and try again.",
+                        detail="Registration failed. Please check your details and try again.",
                     )
 
                 data = resp.json()
-                if isinstance(data, dict) and isinstance(data.get("user"), dict) and data["user"].get("id"):
-                    user_id = str(data["user"]["id"])
+                returned_user = data.get("user") if isinstance(data, dict) else None
+                if not isinstance(returned_user, dict) or not returned_user.get("id"):
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Neon Auth did not confirm account creation. Please try again.",
+                    )
+                user_id = str(returned_user["id"])
         except HTTPException:
             raise
         except Exception as e:
-            diag = classify_neon_error(e, NEON_AUTH_URL)
-            raise HTTPException(status_code=502, detail=f"Neon Auth dispatch failed ({diag['category']}): {diag['message']}")
+            raise _neon_service_unavailable(
+                e, "Authentication service is temporarily unavailable. Please try again."
+            )
 
-    # 3. Store user record in PostgreSQL users table (never overwrite existing verified users on conflict)
+        # Confirm Neon Auth persisted a new, unverified identity. Duplicate sign-ups
+        # return a synthetic user id that is never stored, so no app account is created.
+        if db_manager.is_postgres:
+            created_neon = await _fetch_neon_auth_user(conn, email_clean)
+            if (
+                not created_neon
+                or created_neon["id"] != str(user_id)
+                or created_neon["email_verified"]
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "An account with this email address already exists. "
+                        "Please sign in or use a different email address."
+                    ),
+                )
+        dispatch_message = f"Account registered. Verification code sent to {email_clean}. Please check your inbox."
+
+    # 4. Store user record in PostgreSQL users table (never overwrite existing verified users on conflict)
     await conn.execute(
         """INSERT INTO users 
            (id, email, password_hash, pin_hash, name, mfa_enabled, secure_pin_configured, 
@@ -874,23 +1076,32 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
         (user_id, email_clean, pwd_hash, pin_hash, req.name or "Security Operator", pin_configured)
     )
 
-    # 4. Audit log
+    # 5. Audit log
     await conn.execute(
         """INSERT INTO audit_logs 
            (id, user_id, action_type, status, risk_level, trust_level, details, created_at)
            VALUES (%s, %s, 'USER_REGISTRATION', 'SUCCESS', 'LOW', 'NORMAL', %s, NOW())""",
-        (str(uuid.uuid4()), user_id, {"email": email_clean, "email_verified": False, "pin_configured": pin_configured})
+        (
+            str(uuid.uuid4()),
+            user_id,
+            {
+                "email": email_clean,
+                "email_verified": False,
+                "pin_configured": pin_configured,
+                "resumed_neon_auth_registration": resumed_existing_neon,
+            },
+        )
     )
     await conn.commit()
 
     return {
         "status": "SUCCESS",
-        "message": f"Account registered successfully. Verification code dispatched to {email_clean}. Please check your inbox.",
+        "message": dispatch_message,
         "user_id": user_id,
         "email": email_clean,
         "email_verified": False,
         "secure_pin_configured": pin_configured,
-        "verification_route": REGISTRATION_CALLBACK_PATH,
+        "verification_route": EMAIL_VERIFICATION_ROUTE,
     }
 
 
@@ -913,47 +1124,63 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
     if not NEON_AUTH_URL:
         raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured.")
 
+    account_res = await conn.execute("SELECT id FROM users WHERE email = %s", (email_clean,))
+    if not await account_res.fetchone():
+        return JSONResponse(
+            status_code=404,
+            content={
+                "success": False,
+                "email_verified": False,
+                "message": "No application account was found for this email address. Please register first.",
+            },
+        )
+
     if code_raw:
         try:
             async with create_resilient_async_client(timeout=12.0) as client:
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/email-otp/verify-email",
                     json={"email": email_clean, "otp": code_raw},
-                    headers={"Content-Type": "application/json"}
+                    headers=_neon_auth_headers(_primary_frontend_origin(request))
                 )
                 if resp.status_code not in (200, 201):
-                    err_msg = "Invalid verification code."
-                    try:
-                        err_data = resp.json()
-                        err_code = str(err_data.get("code", "")).upper()
-                        raw_msg = str(err_data.get("message", "")).lower()
-                        if "expired" in raw_msg or "EXPIRED" in err_code:
-                            err_msg = "This verification code has expired. Please request a new verification code."
-                        elif "invalid" in raw_msg or "INVALID" in err_code:
-                            err_msg = "Invalid verification code."
-                        else:
-                            err_msg = err_data.get("message") or err_msg
-                    except Exception:
-                        pass
+                    status_out, msg_out, retry_after = _map_neon_email_otp_error(
+                        resp,
+                        "Unable to verify the verification code right now. Please try again later.",
+                        stage="verify",
+                    )
                     return JSONResponse(
-                        status_code=400,
+                        status_code=status_out,
                         content={
                             "success": False,
                             "email_verified": False,
-                            "message": err_msg
-                        }
+                            "message": msg_out
+                        },
+                        headers={"Retry-After": str(retry_after)} if retry_after else None,
                     )
+                if db_manager.is_postgres:
+                    confirmed = await _fetch_neon_auth_user(conn, email_clean)
+                    if not confirmed or not confirmed["email_verified"]:
+                        return JSONResponse(
+                            status_code=502,
+                            content={
+                                "success": False,
+                                "email_verified": False,
+                                "message": "Neon Auth did not confirm email verification. Please request a new code and try again.",
+                            },
+                        )
         except HTTPException:
             raise
         except Exception as e:
             diag = classify_neon_error(e, NEON_AUTH_URL)
+            logger.warning("Neon Auth email verification failed (category=%s): %s", diag["category"], diag["message"])
             return JSONResponse(
                 status_code=502,
                 content={
                     "success": False,
                     "email_verified": False,
                     "error_category": diag["category"],
-                    "message": f"Failed to connect to Neon Auth ({diag['category']}): {diag['message']}"
+                    "message": "Unable to verify the verification code right now. Please try again later."
                 }
             )
     elif req.token:
@@ -964,6 +1191,7 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                 resp = await client.get(
                     f"{NEON_AUTH_URL}/verify-email",
                     params={"token": req.token, "callbackURL": callback_url},
+                    headers=_neon_auth_headers(origin_of(callback_url)),
                     follow_redirects=True
                 )
                 if resp.status_code not in (200, 302, 307):
@@ -975,15 +1203,27 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                             "message": "Invalid or expired verification token."
                         }
                     )
+                if db_manager.is_postgres:
+                    confirmed = await _fetch_neon_auth_user(conn, email_clean)
+                    if not confirmed or not confirmed["email_verified"]:
+                        return JSONResponse(
+                            status_code=400,
+                            content={
+                                "success": False,
+                                "email_verified": False,
+                                "message": "Invalid or expired verification token. Please request a new verification code.",
+                            },
+                        )
         except Exception as e:
             diag = classify_neon_error(e, NEON_AUTH_URL)
+            logger.warning("Neon Auth link verification failed (category=%s): %s", diag["category"], diag["message"])
             return JSONResponse(
                 status_code=502,
                 content={
                     "success": False,
                     "email_verified": False,
                     "error_category": diag["category"],
-                    "message": f"Neon Auth verification failed ({diag['category']}): {diag['message']}"
+                    "message": "Unable to verify the verification link right now. Please try again later."
                 }
             )
     else:
@@ -996,9 +1236,9 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
             }
         )
 
-    # Synchronize verified status in application users table
+    # Synchronize only after Neon Auth has authoritatively confirmed verification.
     await conn.execute(
-        "UPDATE users SET email_verified = TRUE, email_verified_at = NOW() WHERE email = %s",
+        "UPDATE users SET email_verified = TRUE, email_verified_at = COALESCE(email_verified_at, NOW()) WHERE email = %s",
         (email_clean,)
     )
 
@@ -1062,60 +1302,180 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
 
 
 @app.get("/api/auth/check-verification", tags=["Authentication"])
-async def check_email_verification_status(email: str, conn: DatabaseConnection = Depends(get_db)):
+async def check_email_verification_status(email: str, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """
-    Check if user's email has been verified in Neon Auth or application database.
+    Return authoritative email verification state from Neon Auth.
+    Never marks an unverified Neon Auth identity as verified from local state.
     """
     email_clean = email.strip().lower()
-    is_verified = False
+    ip_address = request.client.host if request.client else "127.0.0.1"
+    await enforce_rate_limit(f"check_verify:ip:{ip_address}", "verify_email")
 
-    # Check Neon Auth user table directly
-    try:
-        res_na = await conn.execute('SELECT "emailVerified" FROM neon_auth."user" WHERE email = %s', (email_clean,))
-        na_row = await res_na.fetchone()
-        if na_row and na_row[0]:
-            is_verified = True
-    except Exception:
-        pass
+    u_res = await conn.execute(
+        "SELECT id, email_verified, secure_pin_configured, pin_hash FROM users WHERE email = %s",
+        (email_clean,),
+    )
+    u_row = await u_res.fetchone()
+    neon_user = await _fetch_neon_auth_user(conn, email_clean)
+    neon_verified = bool(neon_user and neon_user["email_verified"])
+    app_verified = bool(u_row and u_row[1])
+    pin_configured = bool(u_row and (u_row[2] or u_row[3]))
+    linked = bool(u_row and neon_user and str(u_row[0]) == str(neon_user["id"]))
 
-    if not is_verified:
-        u_check = await conn.execute("SELECT email_verified FROM users WHERE email = %s", (email_clean,))
-        u_row = await u_check.fetchone()
-        if u_row and u_row[0]:
-            is_verified = True
+    def _status_payload(success: bool, status: str, email_verified: bool, message: str) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "success": success,
+            "status": status,
+            "email": email_clean,
+            "email_verified": email_verified,
+            "neon_auth_verified": neon_verified,
+            "secure_pin_configured": pin_configured,
+            "message": message,
+        }
+        return payload
 
-    if is_verified:
-        await conn.execute(
-            "UPDATE users SET email_verified = TRUE, email_verified_at = NOW() WHERE email = %s",
-            (email_clean,)
+    if not u_row and not neon_user:
+        return _status_payload(
+            False,
+            "NOT_FOUND",
+            False,
+            "No account was found for this email address. Please register first.",
         )
-        await conn.commit()
 
-    p_res = await conn.execute("SELECT secure_pin_configured, pin_hash FROM users WHERE email = %s", (email_clean,))
-    p_data = await p_res.fetchone()
-    pin_configured = bool(p_data and (p_data[0] or p_data[1]))
+    if not u_row and neon_user:
+        return _status_payload(
+            False,
+            "REGISTRATION_INCOMPLETE" if not neon_verified else "ACCOUNT_UNAVAILABLE",
+            False,
+            (
+                "Registration is incomplete. Please return to Create Account and register again with this email."
+                if not neon_verified
+                else "Email is verified in Neon Auth, but no active application account exists. Please contact an administrator or register with a different email address."
+            ),
+        )
 
-    return {
-        "success": is_verified,
-        "status": "SUCCESS" if is_verified else "PENDING",
-        "email": email_clean,
-        "email_verified": is_verified,
-        "secure_pin_configured": pin_configured,
-        "message": "Email is verified." if is_verified else "Email pending verification."
-    }
+    if db_manager.is_postgres and neon_verified:
+        if not linked and not app_verified:
+            return _status_payload(
+                False,
+                "ACCOUNT_CONFLICT",
+                False,
+                "Neon Auth verification could not be matched to this application account. Please contact an administrator.",
+            )
+        if not app_verified:
+            await conn.execute(
+                "UPDATE users SET email_verified = TRUE, email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s",
+                (u_row[0],),
+            )
+            await conn.commit()
+        return _status_payload(True, "SUCCESS", True, "Email is verified.")
+
+    if app_verified:
+        message = "Account is verified." if (db_manager.is_postgres and not neon_verified) else "Email is verified."
+        return _status_payload(True, "SUCCESS", True, message)
+
+    return _status_payload(False, "PENDING", False, "Email pending verification.")
 
 
 @app.post("/api/auth/resend-email-verification", tags=["Authentication"])
 async def resend_email_verification(req: ResendEmailVerificationRequest, request: Request, conn: DatabaseConnection = Depends(get_db)):
     """
-    Resend real verification code via Neon Auth with shared rate limiting (30s cooldown):
-    - Rate limit: max 1 request every 30 seconds per email + IP quota
-    - Directly calls Neon Auth /email-otp/send-verification-otp API
-    - Only returns success if Neon Auth actually confirms dispatch
+    Check Neon Auth's authoritative verification state, then request a new verification
+    OTP only for an existing, unverified Neon Auth identity.
+    - Rate limited per IP/email with a 30s cooldown starting after accepted dispatch
+    - Never reports "code sent" or sets verified unless Neon Auth confirms the state
     """
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
     await enforce_rate_limit(f"resend_verify:ip:{ip_address}", "verify_email")
+    await enforce_rate_limit(f"resend_verify:email:{email_clean}", "verify_email")
+
+    u_res = await conn.execute("SELECT id, email_verified FROM users WHERE email = %s", (email_clean,))
+    u_row = await u_res.fetchone()
+    neon_user = await _fetch_neon_auth_user(conn, email_clean)
+    neon_verified = bool(neon_user and neon_user["email_verified"])
+    app_verified = bool(u_row and u_row[1])
+    linked = bool(u_row and neon_user and str(u_row[0]) == str(neon_user["id"]))
+
+    def _resend_payload(success: bool, status: str, email_verified: bool, message: str) -> Dict[str, Any]:
+        return {
+            "success": success,
+            "status": status,
+            "email": email_clean,
+            "email_verified": email_verified,
+            "neon_auth_verified": neon_verified,
+            "email_sent": False,
+            "can_resend": status == "SUCCESS" and not email_verified,
+            "message": message,
+        }
+
+    if db_manager.is_postgres:
+        if neon_verified:
+            if not u_row:
+                return JSONResponse(
+                    status_code=409,
+                    content=_resend_payload(
+                        False,
+                        "ACCOUNT_UNAVAILABLE",
+                        True,
+                        "This email address is verified in Neon Auth, but no active application account exists. Please contact an administrator or register with a different email address.",
+                    ),
+                )
+            if not app_verified:
+                if not linked:
+                    return JSONResponse(
+                        status_code=409,
+                        content=_resend_payload(
+                            False,
+                            "ACCOUNT_CONFLICT",
+                            False,
+                            "Neon Auth verification could not be matched to this application account. Please contact an administrator.",
+                        ),
+                    )
+                await conn.execute(
+                    "UPDATE users SET email_verified = TRUE, email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s",
+                    (u_row[0],),
+                )
+                await conn.commit()
+            return _resend_payload(
+                True,
+                "ALREADY_VERIFIED",
+                True,
+                "This email address is already verified in Neon Auth. Please sign in.",
+            )
+
+        if not neon_user:
+            if u_row and app_verified:
+                return _resend_payload(True, "ALREADY_VERIFIED", True, "This account is already verified. Please sign in.")
+            return JSONResponse(
+                status_code=404,
+                content=_resend_payload(
+                    False,
+                    "NOT_FOUND",
+                    False,
+                    "No Neon Auth account was found for this email address. Please create an account or contact an administrator.",
+                ),
+            )
+
+        if not u_row:
+            return JSONResponse(
+                status_code=409,
+                content=_resend_payload(
+                    False,
+                    "REGISTRATION_INCOMPLETE",
+                    False,
+                    "This registration is incomplete. Please return to Create Account and register again with this email to receive a verification code.",
+                ),
+            )
+    else:
+        # Local SQLite development/test mode has no neon_auth schema.
+        if app_verified:
+            return _resend_payload(True, "ALREADY_VERIFIED", True, "This account is already verified. Please sign in.")
+        if not u_row:
+            return JSONResponse(
+                status_code=404,
+                content=_resend_payload(False, "NOT_FOUND", False, "No account was found for this email address. Please register first."),
+            )
 
     cooldown_key = f"resend_verify:cooldown:{email_clean}"
     remaining = await rate_limiter.get_cooldown_remaining(cooldown_key)
@@ -1136,52 +1496,40 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, request
         )
 
     try:
-        # 2. Check if already verified
-        is_verified = False
-        try:
-            res_na = await conn.execute('SELECT "emailVerified" FROM neon_auth."user" WHERE email = %s', (email_clean,))
-            na_row = await res_na.fetchone()
-            if na_row and na_row[0]:
-                is_verified = True
-        except Exception:
-            pass
+        await _dispatch_neon_email_verification_otp(email_clean, _primary_frontend_origin(request))
 
-        if not is_verified:
-            u_res = await conn.execute("SELECT email_verified FROM users WHERE email = %s", (email_clean,))
-            u_row = await u_res.fetchone()
-            if u_row and u_row[0]:
-                is_verified = True
-
-        if is_verified:
-            return {"success": True, "status": "SUCCESS", "message": "Email is already verified.", "email_verified": True}
-
-        # 3. Call Neon Auth email-otp/send-verification-otp endpoint (server-to-server, no Origin header)
-        if not NEON_AUTH_URL:
-            raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured.")
-
-        try:
-            async with create_resilient_async_client(timeout=12.0) as client:
-                resp = await client.post(
-                    f"{NEON_AUTH_URL}/email-otp/send-verification-otp",
-                    json={"email": email_clean, "type": "email-verification"},
-                    headers={"Content-Type": "application/json"},
+        # Re-read Neon Auth after dispatch so a concurrent verification or missing
+        # identity is never reported as a successfully sent verification code.
+        if db_manager.is_postgres:
+            refreshed = await _fetch_neon_auth_user(conn, email_clean)
+            if not refreshed:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Neon Auth did not accept the verification email request. Please try again.",
                 )
-                if resp.status_code not in (200, 201):
-                    status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
-                        resp,
-                        "Unable to send verification code. Please try again later.",
-                        stage="send",
+            if refreshed["email_verified"]:
+                if u_row and (app_verified or str(u_row[0]) == str(refreshed["id"])):
+                    if not app_verified:
+                        await conn.execute(
+                            "UPDATE users SET email_verified = TRUE, email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s",
+                            (u_row[0],),
+                        )
+                        await conn.commit()
+                    return _resend_payload(
+                        True,
+                        "ALREADY_VERIFIED",
+                        True,
+                        "This email address is already verified in Neon Auth. Please sign in.",
                     )
-                    raise HTTPException(
-                        status_code=status_out,
-                        detail=msg_out,
-                        headers={"Retry-After": str(retry_after)} if retry_after else None,
-                    )
-        except HTTPException:
-            raise
-        except Exception as e:
-            diag = classify_neon_error(e, NEON_AUTH_URL)
-            raise HTTPException(status_code=502, detail=f"Neon Auth verification dispatch failed ({diag['category']}): {diag['message']}")
+                return JSONResponse(
+                    status_code=409,
+                    content=_resend_payload(
+                        False,
+                        "ACCOUNT_UNAVAILABLE" if not u_row else "ACCOUNT_CONFLICT",
+                        True,
+                        "Neon Auth reports this email address as verified, but it could not be matched to an active application account. Please contact an administrator.",
+                    ),
+                )
 
         # Start cooldown only after Neon Auth confirms successful dispatch.
         await rate_limiter.set_cooldown(cooldown_key, EMAIL_VERIFY_RESEND_COOLDOWN_SECONDS)
@@ -1196,8 +1544,12 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, request
         return {
             "success": True,
             "status": "SUCCESS",
-            "message": "Verification code sent. Check your email.",
             "email": email_clean,
+            "email_verified": False,
+            "neon_auth_verified": False,
+            "email_sent": True,
+            "can_resend": True,
+            "message": "Verification code sent. Check your email.",
             "cooldown_seconds": EMAIL_VERIFY_RESEND_COOLDOWN_SECONDS,
             "expires_in_seconds": 300,
         }
@@ -1235,19 +1587,18 @@ async def setup_secure_pin_endpoint(
 
     user_id, pin_hash, pin_configured, email_verified, user_created_at, email_verified_at = user
 
-    # Sync email verification from Neon Auth if needed
+    # Sync email verification only from the Neon Auth identity linked to this account.
     is_email_verified = bool(email_verified)
     if not is_email_verified:
-        try:
-            na_res = await conn.execute('SELECT "emailVerified" FROM neon_auth."user" WHERE email = %s', (email_clean,))
-            na_row = await na_res.fetchone()
-            if na_row and na_row[0]:
-                is_email_verified = True
-                email_verified_at = datetime.now(timezone.utc)
-                await conn.execute("UPDATE users SET email_verified = TRUE, email_verified_at = NOW() WHERE id = %s", (user_id,))
-                await conn.commit()
-        except Exception:
-            pass
+        neon_user = await _fetch_neon_auth_user(conn, email_clean)
+        if neon_user and neon_user["email_verified"] and neon_user["id"] == str(user_id):
+            is_email_verified = True
+            email_verified_at = datetime.now(timezone.utc)
+            await conn.execute(
+                "UPDATE users SET email_verified = TRUE, email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s",
+                (user_id,),
+            )
+            await conn.commit()
 
     if not is_email_verified:
         raise HTTPException(
@@ -1534,16 +1885,12 @@ async def get_secure_pin_status(email: str, conn: DatabaseConnection = Depends(g
     if not row:
         return {"exists": False, "secure_pin_configured": False, "email_verified": False, "pin_enrollment_eligible": False}
     
-    # Also check Neon Auth verification status
+    # Check Neon Auth verification state for the linked identity only.
     email_verified = bool(row[3])
     if not email_verified:
-        try:
-            res_na = await conn.execute('SELECT "emailVerified" FROM neon_auth."user" WHERE email = %s', (email_clean,))
-            na_row = await res_na.fetchone()
-            if na_row and na_row[0]:
-                email_verified = True
-        except Exception:
-            pass
+        neon_user = await _fetch_neon_auth_user(conn, email_clean)
+        if neon_user and neon_user["email_verified"] and neon_user["id"] == str(row[0]):
+            email_verified = True
 
     eligible, enroll_deadline = _check_pin_enrollment_eligibility(row[4], row[5])
     return {
@@ -1743,23 +2090,23 @@ async def login_user(req: UserLoginRequest, request: Request, conn: DatabaseConn
         await conn.commit()
         raise HTTPException(status_code=401, detail="Invalid email address or password.")
 
-    # 3. Verify Email Verification Status (Source of truth: Neon Auth schema or users table)
+    # 3. Verify Email Verification Status. Only trust a Neon Auth identity linked
+    #    to this application account id, never a same-email identity created separately.
     is_email_verified = bool(email_verified)
-    try:
-        na_res = await conn.execute('SELECT "emailVerified" FROM neon_auth."user" WHERE email = %s', (email_clean,))
-        na_row = await na_res.fetchone()
-        if na_row and na_row[0]:
+    if not is_email_verified:
+        neon_user = await _fetch_neon_auth_user(conn, email_clean)
+        if neon_user and neon_user["email_verified"] and neon_user["id"] == str(user_id):
             is_email_verified = True
-            if not email_verified:
-                await conn.execute("UPDATE users SET email_verified = TRUE, email_verified_at = NOW() WHERE id = %s", (user_id,))
-                await conn.commit()
-    except Exception:
-        pass
+            await conn.execute(
+                "UPDATE users SET email_verified = TRUE, email_verified_at = COALESCE(email_verified_at, NOW()) WHERE id = %s",
+                (user_id,),
+            )
+            await conn.commit()
 
     if not is_email_verified:
         raise HTTPException(
             status_code=403,
-            detail="Your email address is not verified yet. Please check your email inbox and click the verification link before logging in."
+            detail="Your email address is not verified yet. Please enter the verification code sent to your email before logging in."
         )
 
     # 4. Assess client device context (genuine client headers, no synthetic telemetry)
@@ -2198,6 +2545,13 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
     if not NEON_AUTH_URL:
         raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
 
+    neon_origin = _primary_frontend_origin(request)
+    if not neon_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend origin is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+        )
+
     # General abuse quotas only; the 30-second resend cooldown starts after successful dispatch.
     await enforce_rate_limit(f"forgot_pin:ip:{ip_address}", "forgot_password")
     await enforce_rate_limit(f"forgot_pin:email:{email_clean}", "forgot_password")
@@ -2275,28 +2629,40 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
         otp_expires_at = datetime.now(timezone.utc) + timedelta(seconds=PIN_RECOVERY_OTP_TTL_SECONDS)
 
         # Requesting a new OTP invalidates every previous PIN recovery/reset session for this user.
-        await conn.execute(
-            "UPDATE pin_reset_tokens SET used_at = NOW() WHERE (email = %s OR user_id = %s) AND used_at IS NULL",
-            (email_clean, user_id),
-        )
-        await conn.execute(
-            """INSERT INTO pin_reset_tokens
-               (user_id, email, token_hash, recovery_code, purpose, attempts, verified_at, expires_at, created_at)
-               VALUES (%s, %s, %s, 'NEON_RECOVERY_OTP_PENDING', %s, 0, NULL, %s, NOW())""",
-            (user_id, email_clean, pending_hash, PIN_RESET_SESSION_PURPOSE, otp_expires_at),
-        )
-        await conn.commit()
+        try:
+            await conn.execute(
+                "UPDATE pin_reset_tokens SET used_at = NOW() WHERE (email = %s OR user_id = %s) AND used_at IS NULL",
+                (email_clean, user_id),
+            )
+            await conn.execute(
+                """INSERT INTO pin_reset_tokens
+                   (user_id, email, token_hash, recovery_code, purpose, attempts, verified_at, expires_at, created_at)
+                   VALUES (%s, %s, %s, 'NEON_RECOVERY_OTP_PENDING', %s, 0, NULL, %s, NOW())""",
+                (user_id, email_clean, pending_hash, PIN_RESET_SESSION_PURPOSE, otp_expires_at),
+            )
+            await conn.commit()
+        except Exception as db_exc:
+            await conn.rollback()
+            logger.exception("Failed to persist Secure PIN recovery session (error_type=%s)", type(db_exc).__name__)
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to start Secure PIN recovery right now. Please try again later.",
+            )
+
+        recovery_payload: Dict[str, Any] = {"email": email_clean}
+        if not is_local_origin(neon_origin):
+            recovery_payload["redirectTo"] = f"{neon_origin}{PIN_RESET_ROUTE}"
 
         dispatch_ok = False
         try:
             async with create_resilient_async_client(timeout=12.0) as client:
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/email-otp/request-password-reset",
-                    json={"email": email_clean},
-                    headers={"Content-Type": "application/json"},
+                    json=recovery_payload,
+                    headers=_neon_auth_headers(neon_origin),
                 )
                 if resp.status_code not in (200, 201):
-                    status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
+                    status_out, msg_out, retry_after = _map_neon_email_otp_error(
                         resp,
                         "Unable to send verification code right now. Please try again later.",
                         stage="send",
@@ -2310,10 +2676,8 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
         except HTTPException:
             raise
         except Exception as e:
-            diag = classify_neon_error(e, NEON_AUTH_URL)
-            raise HTTPException(
-                status_code=502,
-                detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}",
+            raise _neon_service_unavailable(
+                e, "Unable to send verification code right now. Please try again later."
             )
         finally:
             if not dispatch_ok:
@@ -2431,17 +2795,15 @@ async def verify_secure_pin_otp_endpoint(
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/check-verification-otp",
                 json={"email": email_clean, "otp": code_clean, "type": "forget-password"},
-                headers={"Content-Type": "application/json"},
+                headers=_neon_auth_headers(_primary_frontend_origin(request)),
             )
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}",
+        raise _neon_service_unavailable(
+            e, "Unable to verify verification code right now. Please try again later."
         )
 
     if resp.status_code not in (200, 201):
-        status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
+        status_out, msg_out, retry_after = _map_neon_email_otp_error(
             resp,
             "Unable to verify verification code right now. Please try again later.",
             stage="verify",
@@ -2777,28 +3139,57 @@ async def pin_setup_authenticated(
     return {"status": "SUCCESS", "message": "Secure PIN updated successfully."}
 
 
-def _map_neon_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, str]:
+def _map_neon_otp_error(resp: Any, default_msg: str) -> tuple[int, str]:
     """Translate Neon Auth / Better Auth Email OTP error payloads into clear, non-sensitive responses."""
-    err_code = ""
-    raw_msg = ""
-    try:
-        err_data = resp.json()
-        if isinstance(err_data, dict):
-            err_code = str(err_data.get("code", "")).upper()
-            raw_msg = str(err_data.get("message") or err_data.get("detail") or "").strip()
-    except Exception:
-        raw_msg = (resp.text or "").strip()
-
+    err_code, raw_msg = _neon_error_details(resp)
     lowered = raw_msg.lower()
-    if resp.status_code == 429 or "TOO_MANY" in err_code or "RATE_LIMIT" in err_code or "too many" in lowered or "rate limit" in lowered:
+    status_code = int(getattr(resp, "status_code", 400) or 400)
+
+    if (
+        "origin" in lowered
+        or "callback" in lowered
+        or "redirect" in lowered
+        or err_code in ("INVALID_ORIGIN", "INVALID_CALLBACK_URL", "MISSING_ORIGIN", "INVALID_REDIRECT_URL")
+    ):
+        logger.warning(
+            "Neon Auth rejected frontend origin configuration (status=%s code=%s)",
+            status_code,
+            err_code or "unknown",
+        )
+        return (
+            502,
+            "Authentication provider rejected the application origin. "
+            "Verify the frontend origin is listed in the Neon Auth allowed domains configuration.",
+        )
+    if (
+        status_code == 429
+        or "TOO_MANY" in err_code
+        or "RATE_LIMIT" in err_code
+        or "COOLDOWN" in err_code
+        or "too many" in lowered
+        or "rate limit" in lowered
+        or "cooldown" in lowered
+    ):
         return 429, "Too many attempts. Please wait before requesting or retrying an OTP."
     if "EXPIRED" in err_code or "expired" in lowered:
         return 400, "This verification OTP has expired. Please request a new OTP."
-    if "INVALID_OTP" in err_code or "invalid otp" in lowered or "incorrect" in lowered:
+    if (
+        "INVALID_OTP" in err_code
+        or "INVALID_CODE" in err_code
+        or "INCORRECT" in err_code
+        or "invalid otp" in lowered
+        or "invalid code" in lowered
+        or "incorrect" in lowered
+    ):
         return 400, "Invalid verification OTP. Please check the code and try again."
-    if resp.status_code >= 500:
+    logger.warning(
+        "Neon Auth OTP request rejected (status=%s code=%s)",
+        status_code,
+        err_code or "unknown",
+    )
+    if status_code >= 500:
         return 502, default_msg
-    return (resp.status_code if resp.status_code >= 400 else 400), (raw_msg or default_msg)
+    return (status_code if 400 <= status_code < 500 else 400), default_msg
 
 
 @app.post("/api/auth/forgot-password", tags=["Authentication"])
@@ -2815,12 +3206,22 @@ async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request,
             detail="Neon Auth service URL is not configured on the server."
         )
 
+    neon_origin = _primary_frontend_origin(request)
+    if not neon_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend origin is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+        )
+    password_reset_payload: Dict[str, Any] = {"email": email_clean}
+    if not is_local_origin(neon_origin):
+        password_reset_payload["redirectTo"] = f"{neon_origin}{PASSWORD_RESET_ROUTE}"
+
     try:
         async with create_resilient_async_client(timeout=12.0) as client:
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/request-password-reset",
-                json={"email": email_clean},
-                headers={"Content-Type": "application/json"},
+                json=password_reset_payload,
+                headers=_neon_auth_headers(neon_origin),
             )
             if resp.status_code not in (200, 201):
                 status_out, msg_out = _map_neon_otp_error(
@@ -2831,10 +3232,8 @@ async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request,
     except HTTPException:
         raise
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        raise _neon_service_unavailable(
+            e, "Authentication service is temporarily unavailable. Please try again."
         )
 
     await conn.execute(
@@ -2872,7 +3271,7 @@ async def verify_reset_otp_endpoint(req: VerifyResetOtpRequest, request: Request
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/check-verification-otp",
                 json={"email": email_clean, "otp": otp_clean, "type": "forget-password"},
-                headers={"Content-Type": "application/json"},
+                headers=_neon_auth_headers(_primary_frontend_origin(request)),
             )
             if resp.status_code not in (200, 201):
                 status_out, msg_out = _map_neon_otp_error(
@@ -2883,10 +3282,8 @@ async def verify_reset_otp_endpoint(req: VerifyResetOtpRequest, request: Request
     except HTTPException:
         raise
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        raise _neon_service_unavailable(
+            e, "Authentication service is temporarily unavailable. Please try again."
         )
 
     return {
@@ -2915,12 +3312,21 @@ async def reset_password_endpoint(req: ResetPasswordRequest, request: Request, c
     if not NEON_AUTH_URL:
         raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
 
+    # Neon Auth (Better Auth) requires a trusted Origin header on password reset:
+    # without one it rejects the request with MISSING_ORIGIN before validating the OTP.
+    neon_origin = _primary_frontend_origin(request)
+    if not neon_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend origin is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+        )
+
     try:
         async with create_resilient_async_client(timeout=12.0) as client:
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/reset-password",
                 json={"email": email_clean, "otp": otp_clean, "password": req.new_password},
-                headers={"Content-Type": "application/json"},
+                headers=_neon_auth_headers(neon_origin),
             )
             if resp.status_code not in (200, 201):
                 status_out, msg_out = _map_neon_otp_error(
@@ -2931,10 +3337,8 @@ async def reset_password_endpoint(req: ResetPasswordRequest, request: Request, c
     except HTTPException:
         raise
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        raise _neon_service_unavailable(
+            e, "Authentication service is temporarily unavailable. Please try again."
         )
 
     # Synchronize application password hash, revoke existing sessions, and record audit event
