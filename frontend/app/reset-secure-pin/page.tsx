@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, useEffect, Suspense } from 'react'
+import { useState, useEffect, useRef, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { useAuthStore } from '@/lib/auth-store'
+import { getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 function ResetSecurePinContent() {
@@ -24,10 +24,26 @@ function ResetSecurePinContent() {
   const [localSuccess, setLocalSuccess] = useState('')
   const [resendCooldown, setResendCooldown] = useState(0)
   const [resending, setResending] = useState(false)
+  const resendInFlight = useRef(false)
 
   useEffect(() => {
-    if (initialEmail) setEmail(initialEmail)
+    if (initialEmail) {
+      setEmail(initialEmail)
+      return
+    }
+    if (typeof window !== 'undefined') {
+      const stored = sessionStorage.getItem('azt_pin_recovery_email')
+      if (stored) setEmail(stored)
+    }
   }, [initialEmail])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const resendAt = Number(sessionStorage.getItem('azt_pin_recovery_resend_at') || 0)
+    if (Number.isFinite(resendAt) && resendAt > Date.now()) {
+      setResendCooldown(Math.ceil((resendAt - Date.now()) / 1000))
+    }
+  }, [])
 
   useEffect(() => {
     if (resendCooldown <= 0) return
@@ -36,17 +52,35 @@ function ResetSecurePinContent() {
   }, [resendCooldown])
 
   const handleResendCode = async () => {
-    if (!email.trim() || resendCooldown > 0 || resending) return
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail || resendCooldown > 0 || resending || resendInFlight.current) return
     setLocalError('')
     setLocalSuccess('')
+    resendInFlight.current = true
     setResending(true)
     try {
-      const res = await forgotSecurePin(email.trim())
+      const res = await forgotSecurePin(trimmedEmail)
+      const cooldownSeconds =
+        typeof res.cooldown_seconds === 'number' && res.cooldown_seconds > 0 ? res.cooldown_seconds : 30
+      const otpExpiresIn =
+        typeof res.expires_in_seconds === 'number' && res.expires_in_seconds > 0 ? res.expires_in_seconds : 300
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('azt_pin_recovery_resend_at', String(Date.now() + cooldownSeconds * 1000))
+        sessionStorage.setItem('azt_pin_recovery_otp_expires_at', String(Date.now() + otpExpiresIn * 1000))
+      }
+      setResendCooldown(cooldownSeconds)
       setLocalSuccess(res?.message || 'Verification code sent to your registered email.')
-      setResendCooldown(30)
     } catch (err: any) {
-      setLocalError(err.message || 'Failed to resend verification code.')
+      const waitSeconds = getRetryAfterSeconds(err)
+      if (waitSeconds) {
+        setResendCooldown(waitSeconds)
+        if (typeof window !== 'undefined') {
+          sessionStorage.setItem('azt_pin_recovery_resend_at', String(Date.now() + waitSeconds * 1000))
+        }
+      }
+      setLocalError(err?.message || 'Unable to send a new verification code. Please try again.')
     } finally {
+      resendInFlight.current = false
       setResending(false)
     }
   }
@@ -57,7 +91,7 @@ function ResetSecurePinContent() {
     setLocalError('')
     setLocalSuccess('')
     if (!email.trim() || !/^\d{6}$/.test(otpCode.trim())) {
-      setLocalError('Invalid verification code. Please try again.')
+      setLocalError('Please enter the 6-digit verification code sent to your email.')
       return
     }
     setVerifyingOtp(true)
@@ -66,7 +100,7 @@ function ResetSecurePinContent() {
       setLocalSuccess(res?.message || 'Identity verified. Create your new Secure PIN.')
       setStep('CREATE_PIN')
     } catch (err: any) {
-      setLocalError(err.message || 'Invalid verification code. Please try again.')
+      setLocalError(err?.message || 'Unable to verify the code. Please try again.')
     } finally {
       setVerifyingOtp(false)
     }
@@ -95,6 +129,11 @@ function ResetSecurePinContent() {
     try {
       const res = await resetSecurePin(email.trim(), newPin.trim(), confirmNewPin.trim())
       setLocalSuccess(res?.message || 'Your Secure PIN has been reset successfully.')
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('azt_pin_recovery_email')
+        sessionStorage.removeItem('azt_pin_recovery_resend_at')
+        sessionStorage.removeItem('azt_pin_recovery_otp_expires_at')
+      }
       setTimeout(() => {
         router.replace('/auth/login')
       }, 1500)
@@ -120,11 +159,11 @@ function ResetSecurePinContent() {
         </Link>
 
         <div className="max-w-xl">
-          <p className="eyebrow text-cyan-300">Neon Auth Identity Verification</p>
+          <p className="eyebrow text-cyan-300">Secure Identity Verification</p>
           <h1 className="mt-5 text-5xl font-semibold leading-[1.08] tracking-tight text-slate-50">
             {step === 'VERIFY_OTP' ? (
               <>
-                Verify Sign-In OTP
+                Verify Recovery OTP
                 <br />
                 <span className="text-cyan-300">Confirm Identity</span>
               </>
@@ -138,7 +177,7 @@ function ResetSecurePinContent() {
           </h1>
           <p className="mt-6 max-w-lg text-base leading-7 text-slate-400">
             {step === 'VERIFY_OTP'
-              ? 'Enter the 6-digit Neon Auth verification code sent to your registered email. After verification, you will create your new Secure PIN.'
+              ? 'Enter the 6-digit recovery verification code sent to your registered email. After verification, you will create your new Secure PIN.'
               : 'Your identity is verified. Create and confirm a new 6-digit numeric Secure PIN protected with salted bcrypt encryption.'}
           </p>
         </div>
@@ -162,7 +201,7 @@ function ResetSecurePinContent() {
                 <KeyRound className="size-6" />
               </div>
               <h2 className="text-xl font-bold text-slate-100">
-                {step === 'VERIFY_OTP' ? 'Verify Neon Auth Sign-In OTP' : 'Create New Secure PIN'}
+                {step === 'VERIFY_OTP' ? 'Verify Recovery Code' : 'Create New Secure PIN'}
               </h2>
               <p className="mt-1 text-xs text-slate-400">
                 {step === 'VERIFY_OTP'
@@ -204,7 +243,7 @@ function ResetSecurePinContent() {
                 <div>
                   <div className="flex items-center justify-between">
                     <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300">
-                      6-Digit Neon Auth Verification Code
+                      6-Digit Recovery Verification Code
                     </label>
                     <button
                       type="button"

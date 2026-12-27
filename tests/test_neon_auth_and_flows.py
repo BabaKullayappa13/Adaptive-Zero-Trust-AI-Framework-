@@ -193,7 +193,7 @@ async def test_end_to_end_auth_session_lifecycle_and_logout():
     )
 
     mock_http_client = MagicMock()
-    mock_http_client.post = AsyncMock(side_effect=[mock_signup_resp, mock_otp_resp, mock_verify_resp])
+    mock_http_client.post = AsyncMock(side_effect=[mock_signup_resp, mock_verify_resp])
     mock_cm = MagicMock()
     mock_cm.__aenter__ = AsyncMock(return_value=mock_http_client)
     mock_cm.__aexit__ = AsyncMock(return_value=False)
@@ -213,6 +213,10 @@ async def test_end_to_end_auth_session_lifecycle_and_logout():
                     },
                 )
                 assert reg.status_code == 200, reg.text
+                signup_call = mock_http_client.post.await_args_list[0]
+                assert signup_call.args[0].endswith("/sign-up/email")
+                assert "callbackURL" not in signup_call.kwargs["json"]
+                assert "Origin" not in signup_call.kwargs["headers"]
 
                 # 2. Verify Email OTP (mocked Neon HTTP response, real DB update)
                 ver = await client.post(
@@ -356,7 +360,7 @@ async def test_live_neon_auth_password_reset_otp_endpoints():
         assert r_bad.status_code == 400
         assert "invalid" in r_bad.json()["detail"].lower()
 
-        # Verify Secure PIN Reset does not require SMTP/Resend and validates bad Sign-In OTP via Neon Auth
+        # Verify Secure PIN Reset does not require SMTP/Resend and requires a pending recovery session before OTP verification
         with patch("main.email_service_configured", return_value=False):
             r_pin_req = await client.post("/api/auth/forgot-secure-pin", json={"email": probe_email})
             assert r_pin_req.status_code == 200, r_pin_req.text
@@ -368,12 +372,12 @@ async def test_live_neon_auth_password_reset_otp_endpoints():
             "/api/auth/verify-secure-pin-otp", json={"email": probe_email, "otp": "000000"}
         )
         assert r_pin_bad.status_code == 400
-        assert r_pin_bad.json()["detail"] == "Invalid verification code. Please try again."
+        assert "request a new verification code" in r_pin_bad.json()["detail"].lower()
 
     async with db_manager.get_connection() as conn:
         await conn.execute(
-            "DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s OR bucket_key LIKE %s",
-            ("forgot_pin:%", "reset_pin:%"),
+            "DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s OR bucket_key LIKE %s OR bucket_key LIKE %s",
+            ("forgot_pin:%", "reset_pin:%", "pin_recovery:%"),
         )
         await conn.execute(
             "DELETE FROM audit_logs WHERE action_type = 'PASSWORD_RESET_OTP_REQUESTED' AND CAST(details AS TEXT) LIKE %s",

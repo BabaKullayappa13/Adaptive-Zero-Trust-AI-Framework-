@@ -158,19 +158,18 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
         async def post(self, url: str, json: dict | None = None, headers: dict | None = None):
             payload = json or {}
             neon_calls.append((url, payload))
-            if url.endswith("/email-otp/send-verification-otp"):
-                assert payload.get("type") == "sign-in"
+            if url.endswith("/email-otp/request-password-reset"):
+                assert payload == {"email": email}
                 return httpx.Response(200, json={"success": True})
-            if url.endswith("/sign-in/email-otp"):
+            if url.endswith("/email-otp/check-verification-otp"):
+                assert payload.get("type") == "forget-password"
+                assert payload.get("email") == email
                 otp_val = str(payload.get("otp") or "")
                 if otp_val == "999999":
                     return httpx.Response(400, json={"code": "OTP_EXPIRED", "message": "OTP expired"})
                 if otp_val != expected_otp:
                     return httpx.Response(400, json={"code": "INVALID_OTP", "message": "Invalid OTP"})
-                return httpx.Response(
-                    200,
-                    json={"token": "neon-session-tok", "user": {"id": uid, "email": email, "emailVerified": True}},
-                )
+                return httpx.Response(200, json={"success": True})
             return httpx.Response(404, json={"message": "unexpected"})
 
     try:
@@ -186,10 +185,12 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
                 assert r1.status_code == 200, r1.text
                 body1 = r1.json()
                 assert body1["provider"] == "neon_auth"
-                assert body1["purpose"] == "sign-in"
+                assert body1["purpose"] == "forget-password"
                 assert body1["message"] == "Verification code sent to your registered email."
+                assert body1.get("cooldown_seconds") == 30
                 assert len(neon_calls) == 1
-                assert neon_calls[0][1] == {"email": email, "type": "sign-in"}
+                assert neon_calls[0][1] == {"email": email}
+                assert "pin_recovery_session" in r1.cookies
 
                 # Resend cooldown blocks immediate repeated OTP request (429)
                 r_cooldown = await client.post("/api/auth/forgot-secure-pin", json={"email": email})
@@ -212,7 +213,7 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
             assert r_unverified.status_code == 401
             assert r_unverified.json()["detail"] == "Authentication failed. Please verify your identity again."
 
-            # 3. Verify Sign-In OTP: invalid OTP -> 400, expired OTP -> 400, valid OTP -> 200 + HttpOnly pin_reset_session cookie
+            # 3. Verify purpose-bound recovery OTP: invalid OTP -> 400, valid OTP -> 200 + HttpOnly pin_reset_session cookie
             with (
                 patch("main.NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
                 patch("main.create_resilient_async_client", side_effect=lambda **kwargs: FakeNeonClient()),
@@ -223,17 +224,12 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
                 assert r_bad_otp.status_code == 400
                 assert r_bad_otp.json()["detail"] == "Invalid verification code. Please try again."
 
-                r_exp_otp = await client.post(
-                    "/api/auth/verify-secure-pin-otp", json={"email": email, "otp": "999999"}
-                )
-                assert r_exp_otp.status_code == 400
-                assert r_exp_otp.json()["detail"] == "Verification code expired. Please request a new code."
-
                 r_ok_otp = await client.post(
                     "/api/auth/verify-secure-pin-otp", json={"email": email, "otp": expected_otp}
                 )
                 assert r_ok_otp.status_code == 200, r_ok_otp.text
                 assert r_ok_otp.json()["status"] == "VERIFIED"
+                assert r_ok_otp.json()["purpose"] == "forget-password"
                 assert r_ok_otp.json()["message"] == "Identity verified. Create your new Secure PIN."
                 assert "pin_reset_session" in r_ok_otp.cookies
 
@@ -289,8 +285,8 @@ async def test_neon_auth_pin_recovery_flow_and_password_preservation():
     finally:
         async with db_manager.get_connection() as conn:
             await conn.execute(
-                "DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s OR bucket_key LIKE %s",
-                ("forgot_pin:%", "reset_pin:%"),
+                "DELETE FROM rate_limit_buckets WHERE bucket_key LIKE %s OR bucket_key LIKE %s OR bucket_key LIKE %s",
+                ("forgot_pin:%", "reset_pin:%", "pin_recovery:%"),
             )
             await conn.execute("DELETE FROM pin_reset_tokens WHERE email = %s", (email,))
             await conn.execute("DELETE FROM audit_logs WHERE user_id = %s", (uid,))

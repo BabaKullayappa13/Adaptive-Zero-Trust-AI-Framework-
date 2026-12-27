@@ -3,7 +3,7 @@
 import { useState, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowRight, CheckCircle2, KeyRound, Mail, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { useAuthStore } from '@/lib/auth-store'
+import { getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 function VerifyEmailContent() {
@@ -39,13 +39,21 @@ function VerifyEmailContent() {
         setLocalSuccess('Verifying with Neon Auth...')
         setIsSubmitting(true)
         try {
-          const res = await verifyEmail(email || initialEmail, undefined, token)
+          const verifiedEmail = (email || initialEmail).trim()
+          const res = await verifyEmail(verifiedEmail, undefined, token)
           if (res.success || res.email_verified) {
             setVerifiedSuccess(true)
-            setLocalSuccess('Email verified successfully.\nRedirecting to login...')
-            setTimeout(() => {
-              router.replace('/auth/login?email=' + encodeURIComponent((email || initialEmail).trim()))
-            }, 1500)
+            if (res.pin_setup_token) {
+              setLocalSuccess('Email verified successfully.\nRedirecting to Secure PIN setup...')
+              setTimeout(() => {
+                router.replace('/setup-secure-pin?email=' + encodeURIComponent(verifiedEmail))
+              }, 1200)
+            } else {
+              setLocalSuccess('Email verified successfully.\nRedirecting to login...')
+              setTimeout(() => {
+                router.replace('/auth/login?email=' + encodeURIComponent(verifiedEmail))
+              }, 1200)
+            }
           }
         } catch (err: any) {
           setLocalError(err.message || 'Invalid or expired verification token.')
@@ -74,13 +82,21 @@ function VerifyEmailContent() {
     setLocalSuccess('')
 
     try {
-      const res = await verifyEmail(email.trim(), code.trim())
+      const verifiedEmail = email.trim()
+      const res = await verifyEmail(verifiedEmail, code.trim())
       if (res.success || res.email_verified) {
         setVerifiedSuccess(true)
-        setLocalSuccess('Email verified successfully.\nRedirecting to login...')
-        setTimeout(() => {
-          router.replace('/auth/login?email=' + encodeURIComponent(email.trim()))
-        }, 1500)
+        if (res.pin_setup_token) {
+          setLocalSuccess('Email verified successfully.\nRedirecting to Secure PIN setup...')
+          setTimeout(() => {
+            router.replace('/setup-secure-pin?email=' + encodeURIComponent(verifiedEmail))
+          }, 1200)
+        } else {
+          setLocalSuccess('Email verified successfully.\nRedirecting to login...')
+          setTimeout(() => {
+            router.replace('/auth/login?email=' + encodeURIComponent(verifiedEmail))
+          }, 1200)
+        }
       } else {
         setLocalError(res.message || 'Invalid verification code.')
       }
@@ -113,13 +129,17 @@ function VerifyEmailContent() {
     try {
       const res = await resendEmailVerification(email.trim())
       if (res.success || res.status === 'SUCCESS') {
-        setLocalSuccess('Verification code sent. Check your email.')
-        setCooldown(30)
+        const cooldownSeconds =
+          typeof res.cooldown_seconds === 'number' && res.cooldown_seconds > 0 ? res.cooldown_seconds : 30
+        setLocalSuccess(res.message || 'Verification code sent. Check your email.')
+        setCooldown(cooldownSeconds)
       } else {
         setLocalError(res.message || 'Unable to send verification code. Please try again later.')
       }
     } catch (err: any) {
-      const msg = err.message || ''
+      const waitSeconds = getRetryAfterSeconds(err)
+      if (waitSeconds) setCooldown(waitSeconds)
+      const msg = err?.message || ''
       if (msg.includes('wait') || msg.includes('cooldown') || msg.includes('429')) {
         setLocalError(msg)
       } else {
