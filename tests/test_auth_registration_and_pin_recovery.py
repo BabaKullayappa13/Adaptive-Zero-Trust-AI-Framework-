@@ -543,3 +543,68 @@ async def test_recovery_otp_new_request_invalidates_previous_and_expiry_and_atte
                 assert "pin_recovery_session" not in responses[4].cookies
     finally:
         await _cleanup(email)
+
+
+@pytest.mark.asyncio
+async def test_password_reset_forwards_origin_and_maps_provider_origin_rejection(monkeypatch):
+    await db_manager.initialize()
+    await _cleanup()
+    email = f"pytest_pw_origin_{uuid.uuid4().hex[:8]}@example.com"
+    async with db_manager.get_connection() as conn:
+        await _insert_verified_user(conn, email)
+
+    new_password = "NewResetPass#2026!"
+    dev_origin = "http://localhost:3000"
+    prod_origin = "https://v0-adaptive-zero-trust-ai-framework.vercel.app"
+    transport = httpx.ASGITransport(app=main.app)
+
+    async def reset(api, neon_client, headers=None):
+        for key in (f"reset_pw:email:{email}", "reset_pw:ip:127.0.0.1"):
+            await rate_limiter.clear_cooldown(key)
+        with patch_main("create_resilient_async_client", lambda **kwargs: neon_client):
+            return await api.post(
+                "/api/auth/reset-password",
+                json={"email": email, "otp": "654321", "new_password": new_password},
+                headers=headers,
+            )
+
+    try:
+        with (
+            patch_main("ALLOWED_ORIGINS", [dev_origin, prod_origin]),
+            patch_main("FRONTEND_URLS", [dev_origin, prod_origin]),
+            patch_main("FRONTEND_URL", f"{dev_origin}, {prod_origin}"),
+            patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+                dev_neon = _neon_client(lambda url, payload, headers: httpx.Response(200, json={"success": True}))
+                ok = await reset(api, dev_neon, headers={"Origin": dev_origin})
+                assert ok.status_code == 200, ok.text
+
+                # Neon Auth (Better Auth) rejects reset-password without a trusted Origin (MISSING_ORIGIN).
+                url, payload, headers = dev_neon.calls[0]
+                assert url.endswith("/email-otp/reset-password")
+                assert headers["Origin"] == dev_origin
+                assert payload == {"email": email, "otp": "654321", "password": new_password}
+
+                monkeypatch.setenv("ENVIRONMENT", "production")
+                prod_neon = _neon_client(lambda url, payload, headers: httpx.Response(200, json={"success": True}))
+                prod_ok = await reset(api, prod_neon)
+                assert prod_ok.status_code == 200, prod_ok.text
+                assert prod_neon.calls[0][2]["Origin"] == prod_origin
+
+                monkeypatch.delenv("ENVIRONMENT", raising=False)
+                rejecting = _neon_client(
+                    lambda url, payload, headers: httpx.Response(
+                        400,
+                        json={
+                            "code": "MISSING_ORIGIN",
+                            "message": "Origin header is required when callbackURL is not an absolute URL",
+                        },
+                    )
+                )
+                failed = await reset(api, rejecting)
+                assert failed.status_code == 502
+                assert "origin" in failed.json()["detail"].lower()
+                assert "callbackurl" not in failed.text.lower()
+    finally:
+        await _cleanup(email)

@@ -1129,7 +1129,7 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/email-otp/verify-email",
                     json={"email": email_clean, "otp": code_raw},
-                    headers={"Content-Type": "application/json"}
+                    headers=_neon_auth_headers(_primary_frontend_origin(request))
                 )
                 if resp.status_code not in (200, 201):
                     err_msg = "Invalid verification code."
@@ -2790,7 +2790,7 @@ async def verify_secure_pin_otp_endpoint(
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/check-verification-otp",
                 json={"email": email_clean, "otp": code_clean, "type": "forget-password"},
-                headers={"Content-Type": "application/json"},
+                headers=_neon_auth_headers(_primary_frontend_origin(request)),
             )
     except Exception as e:
         diag = classify_neon_error(e, NEON_AUTH_URL)
@@ -3149,6 +3149,22 @@ def _map_neon_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, st
         raw_msg = (resp.text or "").strip()
 
     lowered = raw_msg.lower()
+    if (
+        "origin" in lowered
+        or "callback" in lowered
+        or "redirect" in lowered
+        or err_code in ("INVALID_ORIGIN", "INVALID_CALLBACK_URL", "MISSING_ORIGIN", "INVALID_REDIRECT_URL")
+    ):
+        logger.warning(
+            "Neon Auth rejected frontend origin configuration (status=%s code=%s)",
+            resp.status_code,
+            err_code or "unknown",
+        )
+        return (
+            502,
+            "Authentication provider rejected the application origin. "
+            "Verify the frontend origin is listed in the Neon Auth allowed domains configuration.",
+        )
     if resp.status_code == 429 or "TOO_MANY" in err_code or "RATE_LIMIT" in err_code or "too many" in lowered or "rate limit" in lowered:
         return 429, "Too many attempts. Please wait before requesting or retrying an OTP."
     if "EXPIRED" in err_code or "expired" in lowered:
@@ -3241,7 +3257,7 @@ async def verify_reset_otp_endpoint(req: VerifyResetOtpRequest, request: Request
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/check-verification-otp",
                 json={"email": email_clean, "otp": otp_clean, "type": "forget-password"},
-                headers={"Content-Type": "application/json"},
+                headers=_neon_auth_headers(_primary_frontend_origin(request)),
             )
             if resp.status_code not in (200, 201):
                 status_out, msg_out = _map_neon_otp_error(
@@ -3284,12 +3300,21 @@ async def reset_password_endpoint(req: ResetPasswordRequest, request: Request, c
     if not NEON_AUTH_URL:
         raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
 
+    # Neon Auth (Better Auth) requires a trusted Origin header on password reset:
+    # without one it rejects the request with MISSING_ORIGIN before validating the OTP.
+    neon_origin = _primary_frontend_origin(request)
+    if not neon_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend origin is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+        )
+
     try:
         async with create_resilient_async_client(timeout=12.0) as client:
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/reset-password",
                 json={"email": email_clean, "otp": otp_clean, "password": req.new_password},
-                headers={"Content-Type": "application/json"},
+                headers=_neon_auth_headers(neon_origin),
             )
             if resp.status_code not in (200, 201):
                 status_out, msg_out = _map_neon_otp_error(

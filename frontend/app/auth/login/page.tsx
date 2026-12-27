@@ -315,6 +315,13 @@ export default function LoginPage() {
                   </p>
                 </div>
 
+                {localSuccess && (
+                  <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                    <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
+                    <span>{localSuccess}</span>
+                  </div>
+                )}
+
                 {localError && !emailNotVerified && (
                   <div className="mb-4 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
                     <ShieldAlert className="size-4 shrink-0 text-rose-400" />
