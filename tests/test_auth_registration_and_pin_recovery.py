@@ -93,7 +93,7 @@ def test_callback_url_and_origin_validation_rules():
 
 
 @pytest.mark.asyncio
-async def test_registration_validates_callback_url_and_omits_it_for_otp_flow():
+async def test_registration_sends_validated_callback_and_origin_to_neon_auth():
     await db_manager.initialize()
     email_invalid = f"pytest_cb_bad_{uuid.uuid4().hex[:8]}@example.com"
     email_valid = f"pytest_cb_ok_{uuid.uuid4().hex[:8]}@example.com"
@@ -112,6 +112,7 @@ async def test_registration_validates_callback_url_and_omits_it_for_otp_flow():
     try:
         with (
             patch_main("ALLOWED_ORIGINS", ["https://app.example.com"]),
+            patch_main("FRONTEND_URLS", ["https://app.example.com"]),
             patch_main("FRONTEND_URL", "https://app.example.com"),
             patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
             patch_main("create_resilient_async_client", lambda **kwargs: client),
@@ -130,6 +131,7 @@ async def test_registration_validates_callback_url_and_omits_it_for_otp_flow():
                 assert "Invalid callback URL" in bad.json()["detail"]
                 assert neon_calls == []
 
+                # Neon Auth rejects requests without an absolute callbackURL + Origin header.
                 valid = await api.post(
                     "/api/auth/register",
                     json={
@@ -144,7 +146,7 @@ async def test_registration_validates_callback_url_and_omits_it_for_otp_flow():
                 url, payload, headers = neon_calls[0]
                 assert url.endswith("/sign-up/email")
                 assert payload["callbackURL"] == "https://app.example.com/verify-email"
-                assert "Origin" not in headers
+                assert headers["Origin"] == "https://app.example.com"
                 assert valid.json()["verification_route"] == "/verify-email"
 
                 plain = await api.post(
@@ -154,12 +156,104 @@ async def test_registration_validates_callback_url_and_omits_it_for_otp_flow():
                 assert plain.status_code == 200, plain.text
                 assert len(neon_calls) == 2
                 _, payload_plain, headers_plain = neon_calls[1]
-                assert "callbackURL" not in payload_plain
-                assert "Origin" not in headers_plain
+                assert payload_plain["callbackURL"] == "https://app.example.com/login"
+                assert headers_plain["Origin"] == "https://app.example.com"
     finally:
         await _cleanup(email_invalid)
         await _cleanup(email_valid)
         await _cleanup(email_plain)
+
+
+@pytest.mark.asyncio
+async def test_registration_reports_neon_origin_configuration_failure():
+    await db_manager.initialize()
+    email = f"pytest_cb_origin_{uuid.uuid4().hex[:8]}@example.com"
+    client = RecordingNeonClient(
+        lambda url, payload, headers: httpx.Response(
+            403, json={"code": "INVALID_ORIGIN", "message": "Invalid origin"}
+        )
+    )
+    transport = httpx.ASGITransport(app=main.app)
+    await _cleanup()
+    try:
+        with (
+            patch_main("ALLOWED_ORIGINS", ["https://app.example.com"]),
+            patch_main("FRONTEND_URLS", ["https://app.example.com"]),
+            patch_main("FRONTEND_URL", "https://app.example.com"),
+            patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+            patch_main("create_resilient_async_client", lambda **kwargs: client),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+                resp = await api.post(
+                    "/api/auth/register",
+                    json={"email": email, "password": PASSWORD, "name": "Origin Failure"},
+                )
+                assert resp.status_code == 502
+                assert "Neon Auth allowed domains" in resp.json()["detail"]
+    finally:
+        await _cleanup(email)
+
+
+def test_centralized_callback_utility_enforces_origin_policy(monkeypatch):
+    from auth_callback import is_local_origin, primary_origin, resolve_callback_url, trusted_origins
+
+    production_origins = trusted_origins(
+        [
+            "http://localhost:3000",
+            "https://app.example.com",
+            "https://preview-abc123.vercel.app",
+        ],
+        production=True,
+        request_origin="http://localhost:3000",
+    )
+    assert production_origins == [
+        "https://app.example.com",
+        "https://preview-abc123.vercel.app",
+    ]
+    assert not is_local_origin("https://app.example.com")
+    assert is_local_origin("http://localhost:3000")
+
+    # FRONTEND_URL may be a noisy comma list with localhost first; production must pick HTTPS.
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    origin = primary_origin(
+        ["http://localhost:3000", "https://app.example.com"],
+        production=True,
+        frontend_origins=["http://localhost:3000", "https://app.example.com"],
+    )
+    assert origin == "https://app.example.com"
+
+    callback, reason = resolve_callback_url(
+        path="/login",
+        configured_origins=["https://app.example.com"],
+        production=True,
+    )
+    assert callback == "https://app.example.com/login"
+    assert reason == ""
+
+    # Leading/trailing whitespace is removed, malformed and untrusted URLs are rejected.
+    trimmed, reason = resolve_callback_url(
+        path="/login",
+        configured_origins=["https://app.example.com"],
+        production=True,
+        requested="  https://app.example.com/login  ",
+    )
+    assert trimmed == "https://app.example.com/login"
+    assert reason == ""
+
+    for bad in (
+        "https://evil.example.com/login",
+        "http://app.example.com/login",
+        "https://app.example.com/other",
+        "https://app.example.com/log\nin",
+    ):
+        rejected, failure = resolve_callback_url(
+            path="/login",
+            configured_origins=["https://app.example.com"],
+            production=True,
+            requested=bad,
+        )
+        assert rejected is None, bad
+        assert failure, bad
 
 
 def patch_main(name: str, value):
@@ -181,7 +275,12 @@ async def test_recovery_otp_cooldown_only_after_success_and_duplicate_guard():
     transport = httpx.ASGITransport(app=main.app)
 
     try:
-        with patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"):
+        with (
+            patch_main("ALLOWED_ORIGINS", ["http://localhost:3000"]),
+            patch_main("FRONTEND_URLS", ["http://localhost:3000"]),
+            patch_main("FRONTEND_URL", "http://localhost:3000"),
+            patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+        ):
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
                 with patch_main("create_resilient_async_client", lambda **kwargs: failing):
                     failed = await api.post("/api/auth/forgot-secure-pin", json={"email": email})
@@ -226,11 +325,45 @@ async def test_recovery_otp_cooldown_only_after_success_and_duplicate_guard():
         assert succeeding.calls
         for url, payload, headers in succeeding.calls:
             assert url.endswith("/email-otp/request-password-reset")
+            # Localhost is allowed for dev, but Neon Auth still requires the Origin header.
             assert payload == {"email": email}
-            assert "Origin" not in headers
+            assert headers["Origin"] == "http://localhost:3000"
             assert "send-verification-otp" not in url
             assert "sign-in/email-otp" not in url
             assert "check-verification-otp" not in url
+    finally:
+        await _cleanup(email)
+
+
+@pytest.mark.asyncio
+async def test_recovery_otp_uses_production_origin_and_redirect(monkeypatch):
+    await db_manager.initialize()
+    await _cleanup()
+    email = f"pytest_cooldown_prod_{uuid.uuid4().hex[:8]}@example.com"
+    async with db_manager.get_connection() as conn:
+        await _insert_verified_user(conn, email)
+
+    prod_origin = "https://v0-adaptive-zero-trust-ai-framework.vercel.app"
+    succeeding = _neon_client(lambda url, payload, headers: httpx.Response(200, json={"success": True}))
+    transport = httpx.ASGITransport(app=main.app)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    try:
+        with (
+            patch_main("ALLOWED_ORIGINS", ["http://localhost:3000", prod_origin]),
+            patch_main("FRONTEND_URLS", ["http://localhost:3000", prod_origin]),
+            patch_main("FRONTEND_URL", prod_origin),
+            patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+            patch_main("create_resilient_async_client", lambda **kwargs: succeeding),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+                ok = await api.post("/api/auth/forgot-secure-pin", json={"email": email})
+                assert ok.status_code == 200, ok.text
+
+        assert succeeding.calls
+        url, payload, headers = succeeding.calls[0]
+        assert url.endswith("/email-otp/request-password-reset")
+        assert headers["Origin"] == prod_origin
+        assert payload == {"email": email, "redirectTo": f"{prod_origin}/reset-secure-pin"}
     finally:
         await _cleanup(email)
 

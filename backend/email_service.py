@@ -12,7 +12,7 @@ from email.message import EmailMessage
 
 import httpx
 
-from env_config import normalize_url
+from env_config import normalize_origin, normalize_url_list
 
 
 class EmailDeliveryError(RuntimeError):
@@ -165,8 +165,26 @@ async def send_pin_reset_email(*, user_name: str, recipient: str, otp: str) -> N
     await send_email(recipient=recipient, subject=subject, text=text, html=html_body, from_email=pin_from)
 
 
+def _configured_frontend_base_url() -> str:
+    """Return the first usable frontend origin, tolerating comma-separated env values."""
+    origins: list[str] = []
+    for name in ("FRONTEND_URL", "APP_URL"):
+        for raw in normalize_url_list(os.getenv(name)):
+            origin = normalize_origin(raw)
+            if origin and origin not in origins:
+                origins.append(origin)
+    if not origins:
+        return ""
+    production = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "").strip().lower() in ("production", "prod")
+    if production:
+        for origin in origins:
+            if origin.startswith("https://") and "localhost" not in origin and "127.0.0.1" not in origin:
+                return origin
+    return origins[0]
+
+
 def reset_email_content(*, recipient: str, token: str) -> tuple[str, str, str]:
-    frontend_url = normalize_url(os.getenv("FRONTEND_URL")) or normalize_url(os.getenv("APP_URL"))
+    frontend_url = _configured_frontend_base_url()
     if not frontend_url:
         raise EmailDeliveryError("FRONTEND_URL is not configured or invalid")
     link = f"{frontend_url}/auth/reset-password?email={recipient}&token={token}"

@@ -191,6 +191,30 @@ function normalizeAuthError(error: unknown, fallback: string): AuthApiError {
   return new AuthApiError(fallback, { status: 0 })
 }
 
+export function getAuthErrorMessage(error: unknown, fallback: string): string {
+  const normalized = normalizeAuthError(error, fallback)
+  const message = (normalized.message || '').trim()
+  const status = normalized.status
+
+  if (status >= 500) {
+    if (message && !/internal server error/i.test(message)) return message
+    return 'The authentication service is temporarily unavailable. Please try again in a moment.'
+  }
+  if (status === 429) {
+    return message || 'Too many requests. Please wait before trying again.'
+  }
+  if (status === 401 || status === 403) {
+    return message || 'Authentication failed. Please verify your identity again.'
+  }
+  if (status === 404) {
+    return message || 'We could not find a matching account or recovery session.'
+  }
+  if (status === 0 && /failed to fetch|networkerror|load failed/i.test(message)) {
+    return 'Unable to reach the authentication service. Check your connection and try again.'
+  }
+  return message || fallback
+}
+
 const forgotPinInFlight = new Map<string, Promise<ForgotSecurePinResponse>>()
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -234,7 +258,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       })
       const data = await readApiResponse<Record<string, any>>(res)
       if (!res.ok) {
-        throw new Error(data.detail || 'Registration failed')
+        throw createApiError(res, data, 'Registration failed')
       }
       set({ isLoading: false })
       return data
