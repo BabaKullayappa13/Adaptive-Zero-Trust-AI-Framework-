@@ -1,9 +1,9 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, CheckCircle2, Eye, EyeOff, Lock, Mail, RefreshCw, ShieldAlert, ShieldCheck, User, XCircle } from 'lucide-react'
-import { getAuthErrorMessage, useAuthStore } from '@/lib/auth-store'
+import { useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 export default function RegisterPage() {
@@ -18,13 +18,6 @@ export default function RegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [localError, setLocalError] = useState('')
   const [localSuccess, setLocalSuccess] = useState('')
-  const errorRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (localError) {
-      errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }
-  }, [localError])
 
   const passwordRules = useMemo(() => {
     const hasUpper = /[A-Z]/.test(password)
@@ -75,16 +68,13 @@ export default function RegisterPage() {
     }
 
     try {
-      const res = await register(email.trim(), password, name.trim() || 'Security Operator')
-      if (res?.status !== 'SUCCESS' || res?.email_verified === true) {
-        throw new Error(res?.message || 'Registration was not accepted. Please try again.')
-      }
-      setLocalSuccess(res.message || 'Account created. Verification code sent. Redirecting to email verification...')
+      await register(email.trim(), password, name.trim() || 'Security Operator')
+      setLocalSuccess('Account created successfully! Redirecting to email verification...')
       setTimeout(() => {
         router.push('/verify-email?email=' + encodeURIComponent(email.trim()))
       }, 1400)
     } catch (err: any) {
-      setLocalError(getAuthErrorMessage(err, 'Registration failed. Please try again.'))
+      setLocalError(err.message || 'Registration failed. Please try again.')
     }
   }
 
@@ -150,26 +140,9 @@ export default function RegisterPage() {
             </div>
 
             {localError && (
-              <div
-                ref={errorRef}
-                role="alert"
-                className="mb-4 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300"
-              >
-                <ShieldAlert className="mt-0.5 size-4 shrink-0 text-rose-400" />
-                <span>
-                  {localError}
-                  {localError.toLowerCase().includes('not verified') && email.trim() && (
-                    <>
-                      {' '}
-                      <Link
-                        href={`/verify-email?email=${encodeURIComponent(email.trim())}`}
-                        className="font-semibold text-cyan-300 underline hover:text-cyan-200"
-                      >
-                        Go to email verification
-                      </Link>
-                    </>
-                  )}
-                </span>
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+                <ShieldAlert className="size-4 shrink-0 text-rose-400" />
+                <span>{localError}</span>
               </div>
             )}
 

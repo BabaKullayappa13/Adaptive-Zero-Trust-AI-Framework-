@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowRight, CheckCircle2, KeyRound, Mail, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { getAuthErrorMessage, getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
+import { getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 function ForgotSecurePinContent() {
@@ -73,7 +73,7 @@ function ForgotSecurePinContent() {
     } catch (err: any) {
       const waitSeconds = getRetryAfterSeconds(err)
       if (waitSeconds) setCooldown(waitSeconds)
-      setLocalError(getAuthErrorMessage(err, 'Failed to send verification code. Please try again.'))
+      setLocalError(err?.message || 'Failed to send verification code. Please try again.')
     } finally {
       requestInFlight.current = false
       setSubmitting(false)

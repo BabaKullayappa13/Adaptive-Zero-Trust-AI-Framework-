@@ -215,10 +215,8 @@ async def test_end_to_end_auth_session_lifecycle_and_logout():
                 assert reg.status_code == 200, reg.text
                 signup_call = mock_http_client.post.await_args_list[0]
                 assert signup_call.args[0].endswith("/sign-up/email")
-                # Neon Auth requires an absolute trusted callbackURL and a matching Origin header.
-                callback_url = signup_call.kwargs["json"]["callbackURL"]
-                assert callback_url.endswith("/login")
-                assert signup_call.kwargs["headers"]["Origin"] == callback_url[: -len("/login")]
+                assert "callbackURL" not in signup_call.kwargs["json"]
+                assert "Origin" not in signup_call.kwargs["headers"]
 
                 # 2. Verify Email OTP (mocked Neon HTTP response, real DB update)
                 ver = await client.post(

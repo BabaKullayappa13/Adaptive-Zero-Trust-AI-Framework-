@@ -39,7 +39,6 @@ export default function LoginPage() {
   const [resendCooldown, setResendCooldown] = useState(0)
   const [resendLoading, setResendLoading] = useState(false)
   const [resendMsg, setResendMsg] = useState('')
-  const [resendError, setResendError] = useState('')
 
   // Resend cooldown countdown timer
   useEffect(() => {
@@ -82,7 +81,6 @@ export default function LoginPage() {
     setLocalSuccess('')
     setEmailNotVerified(false)
     setResendMsg('')
-    setResendError('')
 
     if (!email || !password) {
       setLocalError('Please enter your registered email and password.')
@@ -105,7 +103,7 @@ export default function LoginPage() {
       const msg = err.message || 'Invalid email or password.'
       if (msg.toLowerCase().includes('not verified') || msg.toLowerCase().includes('verification link')) {
         setEmailNotVerified(true)
-        setLocalError('Your email address has not yet been verified. Please enter the verification code sent to your email.')
+        setLocalError('Your email address has not yet been verified. Please open the link sent to your inbox or enter your verification code.')
       } else {
         setLocalError(msg)
       }
@@ -117,34 +115,17 @@ export default function LoginPage() {
   // ==========================================
   const handleResendVerification = async () => {
     if (!email) {
-      setResendError('Please enter your registered email address.')
+      setLocalError('Please enter your registered email address.')
       return
     }
-    if (resendLoading || resendCooldown > 0) return
-
     setResendLoading(true)
     setResendMsg('')
-    setResendError('')
     try {
-      const res = await resendEmailVerification(email.trim())
-
-      if (res.status === 'ALREADY_VERIFIED' || (res.email_verified === true && res.status !== 'SUCCESS')) {
-        setResendMsg(res.message || 'This email address is already verified. Please sign in.')
-        setLocalError('')
-        return
-      }
-
-      if (res.success === true && res.status === 'SUCCESS' && res.email_verified !== true) {
-        const cooldownSeconds =
-          typeof res.cooldown_seconds === 'number' && res.cooldown_seconds > 0 ? res.cooldown_seconds : 30
-        setResendMsg(res.message || 'Verification code sent. Please check your inbox.')
-        setResendCooldown(cooldownSeconds)
-        return
-      }
-
-      setResendError(res.message || 'Unable to resend the verification code. Please try again.')
+      await resendEmailVerification(email.trim())
+      setResendMsg('Verification email resent! Please check your inbox.')
+      setResendCooldown(30)
     } catch (err: any) {
-      setResendError(err?.message || 'Unable to resend the verification code. Please try again.')
+      setLocalError(err.message || 'Failed to resend verification email.')
     } finally {
       setResendLoading(false)
     }
@@ -330,13 +311,10 @@ export default function LoginPage() {
                       <div className="space-y-1.5 flex-1">
                         <div className="font-semibold text-amber-200">Email Verification Required</div>
                         <p className="text-slate-300 text-xs leading-relaxed">
-                          Account access is restricted until your email address is verified. We sent a verification code to <strong className="text-white">{email}</strong>.
+                          Account access is restricted until your email address is verified. We sent a verification link to <strong className="text-white">{email}</strong>.
                         </p>
                         {resendMsg && (
                           <div className="text-xs text-emerald-400 font-medium">{resendMsg}</div>
-                        )}
-                        {resendError && (
-                          <div className="text-xs text-rose-300 font-medium">{resendError}</div>
                         )}
                         <div className="pt-2 flex flex-wrap items-center gap-2">
                           <button
