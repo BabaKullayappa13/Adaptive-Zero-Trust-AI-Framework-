@@ -3,6 +3,7 @@ DOCX Academic Major Project Report Builder (A4, Times New Roman, 12pt/14pt/16pt,
 Generates: Project_Report_Output/Adaptive_Zero_Trust_AI_Project_Report.docx
 """
 
+import re
 from pathlib import Path
 from PIL import Image as PILImage
 from docx import Document
@@ -108,6 +109,16 @@ def build_docx() -> None:
     normal_style.paragraph_format.line_spacing = 1.5
     normal_style.paragraph_format.space_after = Pt(6)
 
+    def _add_rich_runs(p, text: str, size_pt=12, bold=False, italic=False, color=RGBColor(15, 23, 42)):
+        parts = re.split(r"(\*\*[^*]+\*\*)", text)
+        for part in parts:
+            if not part:
+                continue
+            is_bold_seg = part.startswith("**") and part.endswith("**") and len(part) > 4
+            seg_txt = part[2:-2] if is_bold_seg else part
+            r = p.add_run(seg_txt)
+            _apply_font(r, size_pt=size_pt, bold=(bold or is_bold_seg), italic=italic, color=color)
+
     def add_p(text: str, align=WD_ALIGN_PARAGRAPH.JUSTIFY, size=12, bold=False, italic=False, space_before=0, space_after=6, line_spacing=1.5, color=RGBColor(15, 23, 42), keep_with_next=False):
         p = doc.add_paragraph()
         p.alignment = align
@@ -115,8 +126,7 @@ def build_docx() -> None:
         p.paragraph_format.space_before = Pt(space_before)
         p.paragraph_format.space_after = Pt(space_after)
         p.paragraph_format.keep_with_next = keep_with_next
-        r = p.add_run(text)
-        _apply_font(r, size_pt=size, bold=bold, italic=italic, color=color)
+        _add_rich_runs(p, text, size_pt=size, bold=bold, italic=italic, color=color)
         return p
 
     def add_chapter_heading(text: str):
@@ -176,8 +186,7 @@ def build_docx() -> None:
                 p.alignment = WD_ALIGN_PARAGRAPH.LEFT
                 p.paragraph_format.line_spacing = 1.15
                 p.paragraph_format.space_after = Pt(0)
-                r = p.add_run(str(val))
-                _apply_font(r, size_pt=9.5, bold=(c_idx == 0), color=RGBColor(15, 23, 42))
+                _add_rich_runs(p, str(val), size_pt=9.5, bold=(c_idx == 0), color=RGBColor(15, 23, 42))
         add_p("", space_after=4, size=6)
 
     def add_figure(filename: str):

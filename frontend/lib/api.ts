@@ -1,5 +1,6 @@
 import axios, { AxiosError, AxiosInstance } from 'axios'
 import { getNeonToken } from './auth-store'
+import { resolvePublicApiBaseUrl } from './backend-url'
 
 export function getApiErrorMessage(error: unknown, fallback = 'The security service is unavailable. Please try again.') {
   if (error instanceof AxiosError) {
@@ -17,7 +18,7 @@ export function getApiErrorMessage(error: unknown, fallback = 'The security serv
   return fallback
 }
 
-const RAW_PUBLIC_API_URL = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '')
+const RAW_PUBLIC_API_URL = resolvePublicApiBaseUrl(process.env.NEXT_PUBLIC_API_URL)
 // Always route browser API requests through same-origin /api/* via Next.js rewrites
 // (including Vercel -> Render deployments) so HttpOnly SameSite=Lax cookies and auth headers stay intact.
 const API_BASE_URL =

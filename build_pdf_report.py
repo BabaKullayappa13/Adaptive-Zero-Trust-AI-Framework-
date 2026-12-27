@@ -4,6 +4,7 @@ Two-Pass Page Numbering & Exact Verified Table of Contents).
 Generates: Project_Report_Output/Adaptive_Zero_Trust_AI_Project_Report.pdf
 """
 
+import re
 from pathlib import Path
 from xml.sax.saxutils import escape
 from PIL import Image as PILImage
@@ -124,6 +125,9 @@ def build_pdf() -> None:
 
     story = []
 
+    def _fmt_rl(text: str) -> str:
+        return re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", escape(text))
+
     def add_rich_paragraphs(content: str):
         for block in content.split("\n\n"):
             lines = block.split("\n")
@@ -131,15 +135,15 @@ def build_pdf() -> None:
                 for ln in lines:
                     s = ln.strip()
                     if s:
-                        story.append(Paragraph(escape(s), body_style))
+                        story.append(Paragraph(_fmt_rl(s), body_style))
             else:
-                story.append(Paragraph(escape(block.strip()), body_style))
+                story.append(Paragraph(_fmt_rl(block.strip()), body_style))
 
     def add_table(caption: str, headers: list[str], rows: list[list[str]], col_widths=None):
-        story.append(Paragraph(escape(caption), tbl_cap_style))
-        data = [[Paragraph(escape(h), cell_hdr_style) for h in headers]]
+        story.append(Paragraph(_fmt_rl(caption), tbl_cap_style))
+        data = [[Paragraph(_fmt_rl(str(h)), cell_hdr_style) for h in headers]]
         for r in rows:
-            data.append([Paragraph(escape(str(c)), cell_body_style) for c in r])
+            data.append([Paragraph(_fmt_rl(str(c)), cell_body_style) for c in r])
         avail_w = A4[0] - 2.0 * inch
         if col_widths is None:
             col_widths = [avail_w / len(headers)] * len(headers)

@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 import httpcore
 import httpx
 
+from env_config import normalize_url
+
 _DNS_CACHE: Dict[str, Tuple[str, float, str]] = {}
 _DNS_LOCK = threading.Lock()
 
@@ -230,6 +232,27 @@ def classify_neon_error(exc: Exception, url: str = "") -> Dict[str, str]:
     """Categorize Neon Auth / DB connectivity failures without exposing secrets."""
     msg = str(exc)
     low = msg.lower()
+    invalid_url_markers = (
+        "invalid non-printable ascii character",
+        "invalid url",
+        "invalid port",
+        "illegal character",
+        "non-printable",
+        "ascii character in url",
+    )
+    if (
+        isinstance(exc, httpx.InvalidURL)
+        or (isinstance(exc, ValueError) and "url" in low)
+        or any(marker in low for marker in invalid_url_markers)
+    ):
+        return {
+            "category": "invalid_url",
+            "message": (
+                "Neon Auth URL is malformed because it contains whitespace or control characters "
+                "(such as a trailing newline). Remove line breaks from NEON_AUTH_URL, "
+                "NEON_AUTH_BASE_URL and NEON_AUTH_JWKS_URL in the backend environment."
+            ),
+        }
     if isinstance(exc, NeonDNSResolutionError) or "11001" in low or "getaddrinfo" in low or "name or service not known" in low:
         return {
             "category": "dns_resolution",
@@ -258,8 +281,8 @@ def classify_neon_error(exc: Exception, url: str = "") -> Dict[str, str]:
 
 def diagnose_neon_http_endpoint(base_url: str, path: str = "/ok", timeout: float = 6.0) -> Dict[str, Any]:
     """Actively probe a Neon Auth HTTPS endpoint and report exact DNS/TLS/HTTP diagnostics."""
-    clean_url = (base_url or "").strip().rstrip("/")
-    if not clean_url:
+    raw_url = (base_url or "").strip()
+    if not raw_url:
         return {
             "configured": False,
             "reachable": False,
@@ -268,6 +291,21 @@ def diagnose_neon_http_endpoint(base_url: str, path: str = "/ok", timeout: float
             "resolved_ip": None,
             "http_status": None,
             "message": "Neon Auth URL is not configured.",
+        }
+
+    clean_url = normalize_url(raw_url)
+    if not clean_url:
+        return {
+            "configured": True,
+            "reachable": False,
+            "category": "invalid_url",
+            "dns_source": None,
+            "resolved_ip": None,
+            "http_status": None,
+            "message": (
+                "Neon Auth URL is malformed. Remove line breaks or invalid characters from "
+                "NEON_AUTH_URL, NEON_AUTH_BASE_URL and NEON_AUTH_JWKS_URL."
+            ),
         }
 
     parsed = urlparse(clean_url)

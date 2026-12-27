@@ -18,6 +18,7 @@ import sys
 from urllib.parse import urlparse
 from dotenv import load_dotenv, find_dotenv
 from neon_network import resolve_host, classify_neon_error
+from env_config import clean_env_value
 
 # Load environment variables from .env (checks current directory and parent directories)
 load_dotenv(find_dotenv())
@@ -31,7 +32,7 @@ if sys.platform == "win32":
 
 DATABASE_URL = next(
     (
-        os.getenv(name)
+        clean_env_value(os.getenv(name))
         for name in (
             "DATABASE_URL",
             "DATABASE_URL_3",
@@ -39,7 +40,7 @@ DATABASE_URL = next(
             "POSTGRES_PRISMA_URL",
             "POSTGRES_URL_NON_POOLING",
         )
-        if os.getenv(name)
+        if clean_env_value(os.getenv(name))
     ),
     None,
 )

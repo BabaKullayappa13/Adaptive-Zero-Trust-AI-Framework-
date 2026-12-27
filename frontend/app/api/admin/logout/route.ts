@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
+import { getServerBackendUrl } from '../../../../lib/backend-url'
 
 export async function POST(request: Request) {
   const origin = request.headers.get('origin')
@@ -16,11 +17,8 @@ export async function POST(request: Request) {
 
   const cookieStore = await cookies()
   const adminJwt = cookieStore.get('admin_jwt')?.value
-  const backendUrl = (
-    process.env.BACKEND_API_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : '')
-  ).replace(/\/$/, '')
+  const backendUrl =
+    getServerBackendUrl() || (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : '')
 
   if (adminJwt && backendUrl) {
     try {

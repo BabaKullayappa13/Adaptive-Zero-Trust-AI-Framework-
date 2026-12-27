@@ -115,13 +115,13 @@ def draw_fig_5_1():
             ],
         },
         {
-            "name": "Tier 3: Policy Decision Point (PDP) & Dual-AI Risk Engine (Python 3.12 + Scikit-Learn 1.6.1)",
+            "name": "Tier 3: Policy Decision Point (PDP) & Dual-AI Risk Engine (Python 3.12 + Scikit-Learn / XGB / LGB / CatBoost)",
             "y": 30,
             "fc": "#FFFBEB",
             "ec": "#B45309",
             "items": [
                 "Trust & Risk Scoring Engine\n(Trust 0-100 & Risk 0-100\nThresholds & Confidence)",
-                "17-Class CICIDS2017 Classifier\n(HistGradientBoosting Best Model,\nImputer + Scaler + 15-RFE)",
+                "17-Class CICIDS2017 Ensemble\n(XGB + LGB + CatBoost Soft-Voting,\n82 Clean + Kinematic Features)",
                 "Behavioral Anomaly & XAI\n(Isolation Forest n=120 +\nSHAP-Aligned Attributions)",
                 "Zero Trust Policy & Cloud\n(ALLOW / CHALLENGE / DENY,\nSimulation Lab & FedAvg FL)",
             ],
@@ -134,7 +134,7 @@ def draw_fig_5_1():
             "items": [
                 "Neon Cloud PostgreSQL\n(Psycopg3 Pool + DoH Fallback)\n& Local SQLite Fallback",
                 "Neon Auth Managed Service\n(Sign-Up, Email Verification,\nPassword & PIN Sign-In OTPs)",
-                "ML Model & Dataset Store\n(best_model.joblib, evaluation JSON,\n500k CICIDS2017 Splits)",
+                "ML Model & Dataset Store\n(best_model.joblib, feature_pipeline,\nevaluation JSON, 500k Splits)",
                 "Immutable Governance Tables\n(audit_logs, user_sessions,\nmfa_challenges, trust_policies)",
             ],
         },
@@ -176,7 +176,7 @@ def draw_fig_5_2():
     nodes = [
         (3, 46, 13, 24, "1. Action & Auth\n\nJWT / Cookie +\nUser Context", "#EFF6FF", "#1D4ED8"),
         (19, 46, 13, 24, "2. Telemetry\n\nKeystroke, Mouse,\nDevice & Flow", "#ECFDF5", "#047857"),
-        (35, 46, 14, 24, "3. AI Evaluation\n\nIsolation Forest +\nCICIDS2017 GB", "#FFFBEB", "#B45309"),
+        (35, 46, 14, 24, "3. AI Evaluation\n\nIsolation Forest +\nSoft-Voting Ensemble", "#FFFBEB", "#B45309"),
         (52, 46, 14, 24, "4. Trust & Risk\n\nDynamic Scores\n& SHAP XAI", "#F5F3FF", "#6D28D9"),
         (69, 46, 13, 24, "5. Policy Engine\n\nPrivate vs Public\nThresholds", "#ECFEFF", "#0E7490"),
     ]
@@ -507,9 +507,9 @@ def draw_fig_5_10():
     boxes = [
         (3, 56, 16, 24, "CICIDS2017.csv\n500,000 Flows\n78 Features + Label\n17 Exact Classes", "#EFF6FF", "#1D4ED8"),
         (23, 56, 17, 24, "Stratified Split\n70% Train (350k)\n15% Val (75k)\n15% Test (75k)", "#ECFDF5", "#047857"),
-        (44, 56, 18, 24, "Train-Only Fit\nSimpleImputer +\nStandardScaler +\nRFE (15) & PCA (10)", "#FFFBEB", "#B45309"),
-        (66, 56, 16, 24, "Multi-Class Bench\nGradient Boosting\nRandom Forest\nLinear SVM", "#F5F3FF", "#6D28D9"),
-        (85, 56, 12, 24, "Artifacts\nbest_model.joblib\nevaluation.json", "#ECFEFF", "#0E7490"),
+        (44, 56, 18, 24, "Train-Only Fit\n70 Clean + 12 Ratios\n(82 Engineered Feats)\nBalanced Weights", "#FFFBEB", "#B45309"),
+        (66, 56, 16, 24, "Optuna 7-Model Bench\nXGB + LGB + CatBoost\nSoft-Voting (96.72%)\nCV & Port-Shift Audits", "#F5F3FF", "#6D28D9"),
+        (85, 56, 12, 24, "Artifacts\nbest_model.joblib\nfeature_pipeline\nevaluation.json", "#ECFEFF", "#0E7490"),
     ]
     for x, y, w, h, txt, fc, ec in boxes:
         _box(ax, x, y, w, h, txt, fc=fc, ec=ec, fontsize=7.8)
@@ -569,10 +569,19 @@ def draw_chapter_7_charts():
     ax.set_xlim(0, max(counts) * 1.14)
     save_fig(fig, "fig_7_1_dataset_class_distribution.png")
 
-    # Figure 7.2: Model Benchmark Comparison (17-Class Accuracy, Weighted F1, Macro F1, Train/Val/Test)
+    # Figure 7.2: Phase II 7-Model Benchmark Comparison + Phase I Baseline
     benchmarks = eval_data["model_benchmarks"]
-    model_names = ["Gradient Boosting", "Random Forest", "Support Vector Machine"]
-    short_names = ["Gradient Boosting\n(HistGradientBoosting)", "Random Forest\n(80 Trees, Depth 18)", "Linear SVM\n(SGD Modified Huber)"]
+    ordered_keys = [
+        ("HistGradientBoosting", "HistGB\n(Optuna)"),
+        ("Random Forest", "Random Forest\n(Optuna)"),
+        ("CatBoost", "CatBoost\n(Optuna)"),
+        ("XGBoost", "XGBoost\n(Optuna)"),
+        ("XGBoost + Random Forest", "XGB + RF\nEnsemble"),
+        ("LightGBM", "LightGBM\n(Optuna)"),
+        ("XGBoost + LightGBM + CatBoost Soft-Voting", "XGB+LGB+Cat\n(Winner)"),
+    ]
+    model_names = [k for k, _ in ordered_keys if k in benchmarks]
+    short_names = [lbl for k, lbl in ordered_keys if k in benchmarks]
     train_accs = [benchmarks[m]["training_accuracy"] for m in model_names]
     val_accs = [benchmarks[m]["validation_accuracy"] for m in model_names]
     test_accs = [benchmarks[m]["accuracy"] for m in model_names]
@@ -581,7 +590,7 @@ def draw_chapter_7_charts():
 
     x = np.arange(len(model_names))
     w = 0.16
-    fig, ax = plt.subplots(figsize=(11.5, 5.8))
+    fig, ax = plt.subplots(figsize=(13.2, 6.0))
     b1 = ax.bar(x - 2 * w, train_accs, w, label="Train Acc (%)", color="#0EA5E9")
     b2 = ax.bar(x - w, val_accs, w, label="Val Acc (%)", color="#6366F1")
     b3 = ax.bar(x, test_accs, w, label="Test Acc (%)", color="#10B981")
@@ -590,23 +599,24 @@ def draw_chapter_7_charts():
     for grp in (b1, b2, b3, b4, b5):
         for rect in grp:
             h = rect.get_height()
-            ax.text(rect.get_x() + rect.get_width() / 2.0, h + 1.0, f"{h:.1f}", ha="center", va="bottom", fontsize=7.5)
+            ax.text(rect.get_x() + rect.get_width() / 2.0, h + 0.35, f"{h:.1f}", ha="center", va="bottom", fontsize=6.4, rotation=90)
+    ax.axhline(92.36, color="#64748B", linestyle="--", linewidth=1.2, label="Phase I HistGB Baseline (92.36%)")
     ax.set_xticks(x)
-    ax.set_xticklabels(short_names, fontweight="bold")
-    ax.set_ylim(0, 110)
+    ax.set_xticklabels(short_names, fontweight="bold", fontsize=8.5)
+    ax.set_ylim(88, 106)
     ax.set_ylabel("Percentage (%)")
-    ax.set_title("Figure 7.2: 17-Class CICIDS2017 Multi-Classifier Benchmark (Train, Validation & Held-Out Test)", fontsize=12, fontweight="bold")
-    ax.legend(loc="upper right", ncol=3, fontsize=8.5)
+    ax.set_title("Figure 7.2: 17-Class CICIDS2017 Phase II Multi-Classifier Benchmark vs. Phase I Baseline (75,000 Held-Out Test)", fontsize=11.5, fontweight="bold")
+    ax.legend(loc="upper left", ncol=3, fontsize=8.0)
     ax.grid(axis="y", linestyle="--", alpha=0.4)
     save_fig(fig, "fig_7_2_model_benchmark_comparison.png")
 
-    # Figure 7.3: Binary Confusion Matrix + Binary Metrics for Best Model (Gradient Boosting)
+    # Figure 7.3: Binary Confusion Matrix + Per-Class Metrics for Best Model (Soft-Voting Ensemble)
     gb = eval_data["best_model_metrics"]
     cm = gb["confusion_matrix"]
     cm_mat = np.array([[cm["tn"], cm["fp"]], [cm["fn"], cm["tp"]]])
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.2, 5.6), gridspec_kw={"width_ratios": [0.95, 1.35], "wspace": 0.72})
-    im = ax1.imshow(cm_mat, cmap="Blues")
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 5.8), gridspec_kw={"width_ratios": [0.95, 1.38], "wspace": 0.72})
+    ax1.imshow(cm_mat, cmap="Blues")
     ax1.set_xticks([0, 1])
     ax1.set_yticks([0, 1])
     ax1.set_xticklabels(["Predicted BENIGN", "Predicted ATTACK"], fontweight="bold")
@@ -625,7 +635,7 @@ def draw_chapter_7_charts():
                 fontweight="bold",
                 color="white" if cm_mat[i, j] > thresh else "#0F172A",
             )
-    ax1.set_title("Binary Attack-vs-Benign Confusion Matrix\n(75,000 Held-Out Test Flows)", fontsize=10.8, fontweight="bold")
+    ax1.set_title("Binary Attack-vs-Benign Confusion Matrix\n(75,000 Test Flows | 100.00% Binary Acc)", fontsize=10.5, fontweight="bold")
 
     per_cls = gb["per_class_metrics"]
     cls_sorted = sorted(per_cls.items(), key=lambda kv: kv[1]["f1_score"])
@@ -633,31 +643,32 @@ def draw_chapter_7_charts():
     c_f1 = [v["f1_score"] for _, v in cls_sorted]
     c_cols = ["#DC2626" if v < 75 else ("#D97706" if v < 90 else "#16A34A") for v in c_f1]
     ax2.barh(c_names, c_f1, color=c_cols)
-    ax2.set_xlim(0, 112)
+    ax2.set_xlim(0, 114)
     ax2.set_xlabel("Test F1-Score (%)")
-    ax2.set_title("Per-Class F1-Score Breakdown (Gradient Boosting)", fontsize=10.8, fontweight="bold")
+    ax2.set_title("Per-Class F1-Score Breakdown (Phase II Soft-Voting Ensemble)", fontsize=10.5, fontweight="bold")
     ax2.grid(axis="x", linestyle="--", alpha=0.4)
     for idx, val in enumerate(c_f1):
-        ax2.text(val + 1.2, idx, f"{val:.1f}%", va="center", fontsize=7.5)
+        ax2.text(val + 1.2, idx, f"{val:.2f}%", va="center", fontsize=7.5)
 
-    fig.suptitle("Figure 7.3: Confusion Matrix and Per-Class F1-Score Evaluation (Best Model: Gradient Boosting)", fontsize=12.5, fontweight="bold", y=1.02)
+    fig.suptitle("Figure 7.3: Binary Confusion Matrix & Per-Class F1-Score Evaluation (XGBoost + LightGBM + CatBoost Soft-Voting)", fontsize=12.0, fontweight="bold", y=1.02)
     save_fig(fig, "fig_7_3_confusion_matrix.png")
 
-    # Figure 7.4: RFE 15 Feature Importances
-    f_imp = sorted(eval_data["feature_importances"].items(), key=lambda kv: kv[1])
+    # Figure 7.4: Top 15 Engineered & Kinematic Feature Importances (82-Feature Pipeline)
+    f_imp = sorted(eval_data["feature_importances"].items(), key=lambda kv: kv[1])[-15:]
     f_names = [k for k, _ in f_imp]
     f_vals = [v for _, v in f_imp]
-    fig, ax = plt.subplots(figsize=(10.5, 5.8))
-    bars = ax.barh(f_names, f_vals, color="#0284C7", edgecolor="#0F172A", linewidth=0.5)
+    fig, ax = plt.subplots(figsize=(10.8, 5.8))
+    bar_cols = ["#7C3AED" if n.startswith("Eng_") else "#0284C7" for n in f_names]
+    bars = ax.barh(f_names, f_vals, color=bar_cols, edgecolor="#0F172A", linewidth=0.5)
     for bar, val in zip(bars, f_vals):
         ax.text(val + 0.003, bar.get_y() + bar.get_height() / 2.0, f"{val:.4f}", va="center", fontsize=8)
     ax.set_xlim(0, max(f_vals) * 1.18)
-    ax.set_xlabel("Normalized Permutation / Feature Importance Weight")
-    ax.set_title("Figure 7.4: Top 15 RFE-Selected CICIDS2017 Feature Importances (Gradient Boosting)", fontsize=12, fontweight="bold")
+    ax.set_xlabel("Normalized Feature Importance Weight (Blue = Base CICFlowMeter, Purple = Engineered Kinematic)")
+    ax.set_title("Figure 7.4: Top 15 Selected Features Across the 82-Feature Phase II Pipeline", fontsize=12, fontweight="bold")
     ax.grid(axis="x", linestyle="--", alpha=0.4)
     save_fig(fig, "fig_7_4_rfe_feature_importance.png")
 
-    # Figure 7.5: Base Paper Comparison & Per-Sample Inference Latency
+    # Figure 7.5: Base Paper / Phase I Comparison & Per-Sample Inference Latency
     comp = eval_data["base_paper_comparison"]["metrics_comparison"]
     comp_pct = [c for c in comp if c["unit"] == "%"]
     lbl_map = {
@@ -666,38 +677,47 @@ def draw_chapter_7_charts():
         "False Positive Rate (Benign vs Attack)": "False Positive\nRate (Benign)",
         "Weighted F1-Score": "Weighted\nF1-Score",
     }
+    phase1_map = {
+        "Classification Accuracy (17-Class CICIDS2017)": 92.36,
+        "Attack Detection Recall (Weighted)": 92.36,
+        "False Positive Rate (Benign vs Attack)": 0.05,
+        "Weighted F1-Score": 92.35,
+    }
     m_lbls = [lbl_map.get(c["metric"], c["metric"].replace(" (", "\n(")) for c in comp_pct]
     bp_vals = [c["base_paper"] for c in comp_pct]
     ieee_vals = [c["ieee_baseline"] for c in comp_pct]
+    p1_vals = [phase1_map.get(c["metric"], 0.0) for c in comp_pct]
     prop_vals = [c["proposed_gradient_boosting"] for c in comp_pct]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 5.2), gridspec_kw={"width_ratios": [1.5, 1.0]})
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 5.6), gridspec_kw={"width_ratios": [1.35, 1.05], "wspace": 0.45})
     xc = np.arange(len(m_lbls))
-    wc = 0.25
-    ax1.bar(xc - wc, bp_vals, wc, label="Base Paper", color="#94A3B8")
-    ax1.bar(xc, ieee_vals, wc, label="IEEE Baseline", color="#64748B")
-    ax1.bar(xc + wc, prop_vals, wc, label="Proposed Gradient Boosting", color="#0EA5E9")
+    wc = 0.20
+    ax1.bar(xc - 1.5 * wc, bp_vals, wc, label="Base Paper", color="#94A3B8")
+    ax1.bar(xc - 0.5 * wc, ieee_vals, wc, label="IEEE Baseline", color="#64748B")
+    ax1.bar(xc + 0.5 * wc, p1_vals, wc, label="Phase I HistGB (RFE-15)", color="#38BDF8")
+    ax1.bar(xc + 1.5 * wc, prop_vals, wc, label="Phase II Soft-Voting (82 Feats)", color="#10B981")
     for idx, val in enumerate(prop_vals):
-        ax1.text(idx + wc, val + 1.5, f"{val:.2f}%", ha="center", fontsize=7.5, fontweight="bold", color="#0369A1")
+        ax1.text(idx + 1.5 * wc, val + 1.5, f"{val:.2f}%", ha="center", fontsize=7.2, fontweight="bold", color="#047857")
     ax1.set_xticks(xc)
     ax1.set_xticklabels(m_lbls, fontsize=8)
-    ax1.set_ylim(0, 108)
+    ax1.set_ylim(0, 122)
     ax1.set_ylabel("Percentage (%)")
-    ax1.set_title("Comparison vs Base Paper & IEEE Baseline", fontsize=11, fontweight="bold")
-    ax1.legend(fontsize=8)
+    ax1.set_title("Comparison vs. Base Paper, IEEE Baseline & Phase I", fontsize=10.8, fontweight="bold")
+    ax1.legend(fontsize=7.6, loc="upper center", ncol=2)
     ax1.grid(axis="y", linestyle="--", alpha=0.4)
 
-    lat_names = ["Gradient Boosting", "Random Forest", "SVM (SGD)"]
-    lat_vals = [benchmarks[m]["latency_ms"] for m in ["Gradient Boosting", "Random Forest", "Support Vector Machine"]]
-    bars_l = ax2.bar(lat_names, lat_vals, color=["#0EA5E9", "#10B981", "#F59E0B"], width=0.5)
+    lat_short = [lbl.replace("\n", " ") for lbl in short_names]
+    lat_vals = [benchmarks[m]["latency_ms"] for m in model_names]
+    lat_cols = ["#0EA5E9", "#10B981", "#8B5CF6", "#F59E0B", "#EC4899", "#06B6D4", "#047857"]
+    bars_l = ax2.barh(lat_short, lat_vals, color=lat_cols[:len(lat_short)], height=0.55)
     for bar, val in zip(bars_l, lat_vals):
-        ax2.text(bar.get_x() + bar.get_width() / 2.0, val + 0.005, f"{val:.4f} ms", ha="center", fontsize=8.5, fontweight="bold")
-    ax2.set_ylim(0, max(lat_vals) * 1.25)
-    ax2.set_ylabel("Latency per Flow (ms)")
-    ax2.set_title("Per-Flow Test Inference Latency", fontsize=11, fontweight="bold")
-    ax2.grid(axis="y", linestyle="--", alpha=0.4)
+        ax2.text(val + 0.005, bar.get_y() + bar.get_height() / 2.0, f"{val:.4f} ms", va="center", fontsize=7.8, fontweight="bold")
+    ax2.set_xlim(0, max(lat_vals) * 1.28)
+    ax2.set_xlabel("Latency per Flow (ms)")
+    ax2.set_title("Phase II Per-Flow Test Batch Inference Latency", fontsize=10.8, fontweight="bold")
+    ax2.grid(axis="x", linestyle="--", alpha=0.4)
 
-    fig.suptitle("Figure 7.5: Base Paper Benchmark Comparison & Inference Latency Analysis", fontsize=12.5, fontweight="bold", y=1.02)
+    fig.suptitle("Figure 7.5: Base Paper Comparison & Phase II Per-Flow Inference Latency Analysis", fontsize=12.2, fontweight="bold", y=1.02)
     save_fig(fig, "fig_7_5_base_paper_and_latency.png")
 
 

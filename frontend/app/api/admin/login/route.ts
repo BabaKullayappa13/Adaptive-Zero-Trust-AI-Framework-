@@ -1,15 +1,19 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
+import { getServerBackendUrl, sanitizeEnvValue } from '../../../../lib/backend-url'
 
 const SESSION_TTL_SECONDS = 60 * 60 * 8
 
 function getSessionSecret(): string | null {
-  const envSecret =
-    process.env.ADMIN_SESSION_SECRET ||
-    process.env.ADMIN_ACCESS_KEY ||
-    process.env.SECRET_KEY_3 ||
-    process.env.ADMIN_ACCESS_KEY_4
-  if (envSecret) return envSecret
+  for (const candidate of [
+    process.env.ADMIN_SESSION_SECRET,
+    process.env.ADMIN_ACCESS_KEY,
+    process.env.SECRET_KEY_3,
+    process.env.ADMIN_ACCESS_KEY_4,
+  ]) {
+    const value = sanitizeEnvValue(candidate)
+    if (value) return value
+  }
   if (process.env.NODE_ENV !== 'production') {
     return 'adaptive-zero-trust-admin-session-secret-2026'
   }
@@ -17,18 +21,7 @@ function getSessionSecret(): string | null {
 }
 
 function getBackendUrl(): string | null {
-  const raw =
-    process.env.BACKEND_API_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : '')
-  if (!raw) return null
-  try {
-    const parsed = new URL(raw)
-    if (!['http:', 'https:'].includes(parsed.protocol)) return null
-    return raw.replace(/\/$/, '')
-  } catch {
-    return null
-  }
+  return getServerBackendUrl() || (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : null)
 }
 
 function isSameOriginRequest(request: Request): boolean {
@@ -117,7 +110,8 @@ export async function POST(request: Request) {
       )
     }
     console.warn('[Admin Login] Backend unreachable in development, attempting local key verification:', backendErr)
-    const configuredKey = (process.env.ADMIN_ACCESS_KEY || process.env.ADMIN_ACCESS_KEY_4)?.trim()
+    const configuredKey =
+      sanitizeEnvValue(process.env.ADMIN_ACCESS_KEY) || sanitizeEnvValue(process.env.ADMIN_ACCESS_KEY_4)
     if (configuredKey) {
       const expected = Buffer.from(configuredKey)
       const received = Buffer.from(providedKey)
