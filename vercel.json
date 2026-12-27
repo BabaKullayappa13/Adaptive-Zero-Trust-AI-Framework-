@@ -1,7 +1,7 @@
 {
-  "buildCommand": "npm --prefix frontend run build",
-  "devCommand": "npm --prefix frontend run dev",
-  "installCommand": "npm --prefix frontend install",
+  "buildCommand": "pnpm --dir frontend build",
+  "devCommand": "pnpm --dir frontend dev",
+  "installCommand": "pnpm install --frozen-lockfile",
   "framework": "nextjs",
   "outputDirectory": "frontend/.next"
 }
