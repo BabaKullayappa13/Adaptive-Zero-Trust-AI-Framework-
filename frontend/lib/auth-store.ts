@@ -305,7 +305,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const data = await readApiResponse<{ status: string; email_verified: boolean; secure_pin_configured: boolean; message?: string }>(res)
       return data
     } catch {
-      return { status: 'PENDING', email_verified: false, secure_pin_configured: false }
+      return {
+        status: 'UNKNOWN',
+        email_verified: false,
+        secure_pin_configured: false,
+        message: 'Unable to confirm verification status right now. Please try again.',
+      }
     }
   },
 
