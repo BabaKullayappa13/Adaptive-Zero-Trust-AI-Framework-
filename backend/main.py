@@ -732,8 +732,15 @@ def _neon_error_details(resp: Any) -> tuple[str, str]:
     return code, message
 
 
-def _map_neon_recovery_otp_error(resp: Any, default_msg: str, *, stage: str) -> tuple[int, str, Optional[int]]:
-    """Map Neon Auth recovery OTP errors without misreporting cooldown/configuration failures as invalid codes."""
+def _neon_service_unavailable(exc: Exception, default_msg: str) -> HTTPException:
+    """Log Neon connectivity diagnostics server-side and return a safe, non-sensitive 502 error."""
+    diag = classify_neon_error(exc, NEON_AUTH_URL)
+    logger.warning("Neon Auth request failed (category=%s): %s", diag["category"], diag["message"])
+    return HTTPException(status_code=502, detail=default_msg)
+
+
+def _map_neon_email_otp_error(resp: Any, default_msg: str, *, stage: str) -> tuple[int, str, Optional[int]]:
+    """Map Neon Auth Email OTP errors without misreporting cooldown/configuration failures as invalid codes."""
     err_code, raw_msg = _neon_error_details(resp)
     lowered = raw_msg.lower()
     status_code = int(getattr(resp, "status_code", 400) or 400)
@@ -762,6 +769,7 @@ def _map_neon_recovery_otp_error(resp: Any, default_msg: str, *, stage: str) -> 
         status_code == 429
         or "TOO_MANY" in err_code
         or "RATE_LIMIT" in err_code
+        or "COOLDOWN" in err_code
         or "too many" in lowered
         or "rate limit" in lowered
         or "cooldown" in lowered
@@ -830,7 +838,7 @@ async def _dispatch_neon_email_verification_otp(email: str, origin: Optional[str
                 headers=_neon_auth_headers(origin),
             )
             if resp.status_code not in (200, 201):
-                status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
+                status_out, msg_out, retry_after = _map_neon_email_otp_error(
                     resp,
                     "Unable to send verification code. Please try again later.",
                     stage="send",
@@ -843,10 +851,8 @@ async def _dispatch_neon_email_verification_otp(email: str, origin: Optional[str
     except HTTPException:
         raise
     except Exception as exc:
-        diag = classify_neon_error(exc, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth verification dispatch failed ({diag['category']}): {diag['message']}",
+        raise _neon_service_unavailable(
+            exc, "Unable to send verification code right now. Please try again later."
         )
 
 
@@ -1015,11 +1021,16 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
                         )
                     if resp.status_code >= 500:
                         raise HTTPException(status_code=502, detail="Authentication service is temporarily unavailable. Please try again.")
+                    logger.warning(
+                        "Neon Auth rejected registration (status=%s code=%s)",
+                        resp.status_code,
+                        err_code or "unknown",
+                    )
                     if "password" in lowered:
-                        raise HTTPException(status_code=400, detail=err_msg or "Password does not meet security requirements.")
+                        raise HTTPException(status_code=400, detail="Password does not meet security requirements.")
                     raise HTTPException(
                         status_code=400,
-                        detail=err_msg or "Registration failed. Please check your details and try again.",
+                        detail="Registration failed. Please check your details and try again.",
                     )
 
                 data = resp.json()
@@ -1033,8 +1044,9 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
         except HTTPException:
             raise
         except Exception as e:
-            diag = classify_neon_error(e, NEON_AUTH_URL)
-            raise HTTPException(status_code=502, detail=f"Neon Auth dispatch failed ({diag['category']}): {diag['message']}")
+            raise _neon_service_unavailable(
+                e, "Authentication service is temporarily unavailable. Please try again."
+            )
 
         # Confirm Neon Auth persisted a new, unverified identity. Duplicate sign-ups
         # return a synthetic user id that is never stored, so no app account is created.
@@ -1132,26 +1144,19 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                     headers=_neon_auth_headers(_primary_frontend_origin(request))
                 )
                 if resp.status_code not in (200, 201):
-                    err_msg = "Invalid verification code."
-                    try:
-                        err_data = resp.json()
-                        err_code = str(err_data.get("code", "")).upper()
-                        raw_msg = str(err_data.get("message", "")).lower()
-                        if "expired" in raw_msg or "EXPIRED" in err_code:
-                            err_msg = "This verification code has expired. Please request a new verification code."
-                        elif "invalid" in raw_msg or "INVALID" in err_code:
-                            err_msg = "Invalid verification code."
-                        else:
-                            err_msg = err_data.get("message") or err_msg
-                    except Exception:
-                        pass
+                    status_out, msg_out, retry_after = _map_neon_email_otp_error(
+                        resp,
+                        "Unable to verify the verification code right now. Please try again later.",
+                        stage="verify",
+                    )
                     return JSONResponse(
-                        status_code=400,
+                        status_code=status_out,
                         content={
                             "success": False,
                             "email_verified": False,
-                            "message": err_msg
-                        }
+                            "message": msg_out
+                        },
+                        headers={"Retry-After": str(retry_after)} if retry_after else None,
                     )
                 if db_manager.is_postgres:
                     confirmed = await _fetch_neon_auth_user(conn, email_clean)
@@ -1168,13 +1173,14 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
             raise
         except Exception as e:
             diag = classify_neon_error(e, NEON_AUTH_URL)
+            logger.warning("Neon Auth email verification failed (category=%s): %s", diag["category"], diag["message"])
             return JSONResponse(
                 status_code=502,
                 content={
                     "success": False,
                     "email_verified": False,
                     "error_category": diag["category"],
-                    "message": f"Failed to connect to Neon Auth ({diag['category']}): {diag['message']}"
+                    "message": "Unable to verify the verification code right now. Please try again later."
                 }
             )
     elif req.token:
@@ -1210,13 +1216,14 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                         )
         except Exception as e:
             diag = classify_neon_error(e, NEON_AUTH_URL)
+            logger.warning("Neon Auth link verification failed (category=%s): %s", diag["category"], diag["message"])
             return JSONResponse(
                 status_code=502,
                 content={
                     "success": False,
                     "email_verified": False,
                     "error_category": diag["category"],
-                    "message": f"Neon Auth verification failed ({diag['category']}): {diag['message']}"
+                    "message": "Unable to verify the verification link right now. Please try again later."
                 }
             )
     else:
@@ -2655,7 +2662,7 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
                     headers=_neon_auth_headers(neon_origin),
                 )
                 if resp.status_code not in (200, 201):
-                    status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
+                    status_out, msg_out, retry_after = _map_neon_email_otp_error(
                         resp,
                         "Unable to send verification code right now. Please try again later.",
                         stage="send",
@@ -2669,10 +2676,8 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
         except HTTPException:
             raise
         except Exception as e:
-            diag = classify_neon_error(e, NEON_AUTH_URL)
-            raise HTTPException(
-                status_code=502,
-                detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}",
+            raise _neon_service_unavailable(
+                e, "Unable to send verification code right now. Please try again later."
             )
         finally:
             if not dispatch_ok:
@@ -2793,14 +2798,12 @@ async def verify_secure_pin_otp_endpoint(
                 headers=_neon_auth_headers(_primary_frontend_origin(request)),
             )
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}",
+        raise _neon_service_unavailable(
+            e, "Unable to verify verification code right now. Please try again later."
         )
 
     if resp.status_code not in (200, 201):
-        status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
+        status_out, msg_out, retry_after = _map_neon_email_otp_error(
             resp,
             "Unable to verify verification code right now. Please try again later.",
             stage="verify",
@@ -3136,19 +3139,12 @@ async def pin_setup_authenticated(
     return {"status": "SUCCESS", "message": "Secure PIN updated successfully."}
 
 
-def _map_neon_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, str]:
+def _map_neon_otp_error(resp: Any, default_msg: str) -> tuple[int, str]:
     """Translate Neon Auth / Better Auth Email OTP error payloads into clear, non-sensitive responses."""
-    err_code = ""
-    raw_msg = ""
-    try:
-        err_data = resp.json()
-        if isinstance(err_data, dict):
-            err_code = str(err_data.get("code", "")).upper()
-            raw_msg = str(err_data.get("message") or err_data.get("detail") or "").strip()
-    except Exception:
-        raw_msg = (resp.text or "").strip()
-
+    err_code, raw_msg = _neon_error_details(resp)
     lowered = raw_msg.lower()
+    status_code = int(getattr(resp, "status_code", 400) or 400)
+
     if (
         "origin" in lowered
         or "callback" in lowered
@@ -3157,7 +3153,7 @@ def _map_neon_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, st
     ):
         logger.warning(
             "Neon Auth rejected frontend origin configuration (status=%s code=%s)",
-            resp.status_code,
+            status_code,
             err_code or "unknown",
         )
         return (
@@ -3165,15 +3161,35 @@ def _map_neon_otp_error(resp: httpx.Response, default_msg: str) -> tuple[int, st
             "Authentication provider rejected the application origin. "
             "Verify the frontend origin is listed in the Neon Auth allowed domains configuration.",
         )
-    if resp.status_code == 429 or "TOO_MANY" in err_code or "RATE_LIMIT" in err_code or "too many" in lowered or "rate limit" in lowered:
+    if (
+        status_code == 429
+        or "TOO_MANY" in err_code
+        or "RATE_LIMIT" in err_code
+        or "COOLDOWN" in err_code
+        or "too many" in lowered
+        or "rate limit" in lowered
+        or "cooldown" in lowered
+    ):
         return 429, "Too many attempts. Please wait before requesting or retrying an OTP."
     if "EXPIRED" in err_code or "expired" in lowered:
         return 400, "This verification OTP has expired. Please request a new OTP."
-    if "INVALID_OTP" in err_code or "invalid otp" in lowered or "incorrect" in lowered:
+    if (
+        "INVALID_OTP" in err_code
+        or "INVALID_CODE" in err_code
+        or "INCORRECT" in err_code
+        or "invalid otp" in lowered
+        or "invalid code" in lowered
+        or "incorrect" in lowered
+    ):
         return 400, "Invalid verification OTP. Please check the code and try again."
-    if resp.status_code >= 500:
+    logger.warning(
+        "Neon Auth OTP request rejected (status=%s code=%s)",
+        status_code,
+        err_code or "unknown",
+    )
+    if status_code >= 500:
         return 502, default_msg
-    return (resp.status_code if resp.status_code >= 400 else 400), (raw_msg or default_msg)
+    return (status_code if 400 <= status_code < 500 else 400), default_msg
 
 
 @app.post("/api/auth/forgot-password", tags=["Authentication"])
@@ -3216,10 +3232,8 @@ async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request,
     except HTTPException:
         raise
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        raise _neon_service_unavailable(
+            e, "Authentication service is temporarily unavailable. Please try again."
         )
 
     await conn.execute(
@@ -3268,10 +3282,8 @@ async def verify_reset_otp_endpoint(req: VerifyResetOtpRequest, request: Request
     except HTTPException:
         raise
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        raise _neon_service_unavailable(
+            e, "Authentication service is temporarily unavailable. Please try again."
         )
 
     return {
@@ -3325,10 +3337,8 @@ async def reset_password_endpoint(req: ResetPasswordRequest, request: Request, c
     except HTTPException:
         raise
     except Exception as e:
-        diag = classify_neon_error(e, NEON_AUTH_URL)
-        raise HTTPException(
-            status_code=502,
-            detail=f"Neon Auth unavailable ({diag['category']}): {diag['message']}"
+        raise _neon_service_unavailable(
+            e, "Authentication service is temporarily unavailable. Please try again."
         )
 
     # Synchronize application password hash, revoke existing sessions, and record audit event

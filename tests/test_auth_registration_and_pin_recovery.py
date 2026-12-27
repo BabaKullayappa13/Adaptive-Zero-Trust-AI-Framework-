@@ -608,3 +608,95 @@ async def test_password_reset_forwards_origin_and_maps_provider_origin_rejection
                 assert "callbackurl" not in failed.text.lower()
     finally:
         await _cleanup(email)
+
+
+@pytest.mark.asyncio
+async def test_password_reset_otp_errors_hide_raw_provider_and_connectivity_diagnostics():
+    await db_manager.initialize()
+    await _cleanup()
+    email = f"pytest_pw_map_{uuid.uuid4().hex[:8]}@example.com"
+    async with db_manager.get_connection() as conn:
+        await _insert_verified_user(conn, email)
+
+    origin = "http://localhost:3000"
+    transport = httpx.ASGITransport(app=main.app)
+
+    async def clear_buckets():
+        for key in (
+            f"verify_reset_otp:email:{email}",
+            "verify_reset_otp:ip:127.0.0.1",
+            f"forgot_pw:email:{email}",
+            "forgot_pw:ip:127.0.0.1",
+        ):
+            await rate_limiter.clear_cooldown(key)
+
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            await clear_buckets()
+            with (
+                patch_main("ALLOWED_ORIGINS", [origin]),
+                patch_main("FRONTEND_URLS", [origin]),
+                patch_main("FRONTEND_URL", origin),
+                patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+                patch_main(
+                    "create_resilient_async_client",
+                    lambda **kwargs: _neon_client(
+                        lambda url, payload, headers: httpx.Response(
+                            400,
+                            json={"code": "UNKNOWN_PROVIDER_ERROR", "message": "internal provider secret-abc"},
+                        )
+                    ),
+                ),
+            ):
+                verify = await api.post("/api/auth/verify-reset-otp", json={"email": email, "otp": "123456"})
+
+            assert verify.status_code == 400
+            assert verify.json()["detail"] == "Unable to verify OTP with Neon Auth."
+            assert "secret-abc" not in verify.text.lower()
+
+            await clear_buckets()
+            with (
+                patch_main("ALLOWED_ORIGINS", [origin]),
+                patch_main("FRONTEND_URLS", [origin]),
+                patch_main("FRONTEND_URL", origin),
+                patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+                patch_main(
+                    "create_resilient_async_client",
+                    lambda **kwargs: _neon_client(
+                        lambda url, payload, headers: httpx.Response(
+                            400, json={"code": "COOLDOWN_ACTIVE", "message": "Please wait before retrying"}
+                        )
+                    ),
+                ),
+            ):
+                cooldown = await api.post("/api/auth/forgot-password", json={"email": email})
+
+            assert cooldown.status_code == 429
+            assert "wait" in cooldown.json()["detail"].lower()
+
+            await clear_buckets()
+
+            class RaisingNeonClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return False
+
+                async def post(self, url, json=None, headers=None):
+                    raise httpx.ConnectError("connect to internal-neon-host.test failed")
+
+            with (
+                patch_main("ALLOWED_ORIGINS", [origin]),
+                patch_main("FRONTEND_URLS", [origin]),
+                patch_main("FRONTEND_URL", origin),
+                patch_main("NEON_AUTH_URL", "https://neon-auth.test/neondb/auth"),
+                patch_main("create_resilient_async_client", lambda **kwargs: RaisingNeonClient()),
+            ):
+                offline = await api.post("/api/auth/forgot-password", json={"email": email})
+
+            assert offline.status_code == 502
+            assert offline.json()["detail"] == "Authentication service is temporarily unavailable. Please try again."
+            assert "internal-neon-host" not in offline.text.lower()
+    finally:
+        await _cleanup(email)

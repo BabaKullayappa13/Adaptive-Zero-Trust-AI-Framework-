@@ -518,3 +518,105 @@ async def test_login_does_not_trust_unlinked_neon_verified_email():
         assert bool(row[0]) is True
     finally:
         await _cleanup(email)
+
+
+@pytest.mark.asyncio
+async def test_verify_email_maps_provider_errors_without_raw_diagnostics():
+    await db_manager.initialize()
+    email = f"pytest_issue5_err_{uuid.uuid4().hex[:8]}@example.com"
+    await _cleanup()
+    await _insert_local_user(email, verified=False)
+    transport = httpx.ASGITransport(app=main.app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            origin_neon = RecordingNeonClient(
+                lambda url, payload, headers: httpx.Response(
+                    400,
+                    json={
+                        "code": "MISSING_ORIGIN",
+                        "message": "Origin header is required when callbackURL is not an absolute URL",
+                    },
+                )
+            )
+            with (
+                patch.object(main, "NEON_AUTH_URL", NEON_URL),
+                patch("main.create_resilient_async_client", lambda **kwargs: origin_neon),
+            ):
+                origin_response = await api.post("/api/auth/verify-email", json={"email": email, "code": "123456"})
+
+            assert origin_response.status_code == 502
+            origin_data = origin_response.json()
+            assert origin_data["email_verified"] is False
+            assert "origin" in origin_data["message"].lower()
+            assert "callbackurl" not in origin_response.text.lower()
+
+            limited_neon = RecordingNeonClient(
+                lambda url, payload, headers: httpx.Response(
+                    429, json={"code": "TOO_MANY_ATTEMPTS", "message": "Too many attempts. Retry after 45 seconds."}
+                )
+            )
+            with (
+                patch.object(main, "NEON_AUTH_URL", NEON_URL),
+                patch("main.create_resilient_async_client", lambda **kwargs: limited_neon),
+            ):
+                limited = await api.post("/api/auth/verify-email", json={"email": email, "code": "123456"})
+
+            assert limited.status_code == 429
+            assert "too many attempts" in limited.json()["message"].lower()
+            assert "retry after 45" not in limited.text.lower()
+
+            class RaisingNeonClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return False
+
+                async def post(self, url, json=None, headers=None):
+                    raise httpx.ConnectTimeout("connection to internal-neon-host.test timed out")
+
+            with (
+                patch.object(main, "NEON_AUTH_URL", NEON_URL),
+                patch("main.create_resilient_async_client", lambda **kwargs: RaisingNeonClient()),
+            ):
+                offline = await api.post("/api/auth/verify-email", json={"email": email, "code": "123456"})
+
+        assert offline.status_code == 502
+        offline_data = offline.json()
+        assert offline_data["email_verified"] is False
+        assert offline_data["error_category"] == "network_connectivity"
+        assert offline_data["message"] == "Unable to verify the verification code right now. Please try again later."
+        assert "internal-neon-host" not in offline.text.lower()
+        assert "firewall" not in offline.text.lower()
+    finally:
+        await _cleanup(email)
+
+
+@pytest.mark.asyncio
+async def test_registration_hides_raw_provider_error_detail():
+    await db_manager.initialize()
+    email = f"pytest_issue5_regerr_{uuid.uuid4().hex[:8]}@example.com"
+    await _cleanup()
+    neon = RecordingNeonClient(
+        lambda url, payload, headers: httpx.Response(
+            400, json={"code": "UNPROCESSABLE", "message": "internal provider detail secret-xyz"}
+        )
+    )
+    transport = httpx.ASGITransport(app=main.app)
+    try:
+        patches = _origin_patches()
+        with (
+            patches[0],
+            patches[1],
+            patches[2],
+            patches[3],
+            patch("main.create_resilient_async_client", lambda **kwargs: neon),
+        ):
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+                response = await _register(api, email)
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Registration failed. Please check your details and try again."
+        assert "secret-xyz" not in response.text.lower()
+    finally:
+        await _cleanup(email)

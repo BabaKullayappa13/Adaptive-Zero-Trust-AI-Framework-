@@ -282,7 +282,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       })
       const data = await readApiResponse<Record<string, any>>(res)
       if (!res.ok || data.success === false) {
-        throw new Error(data.message || data.detail || 'Email verification failed')
+        throw createApiError(res, data, 'Email verification failed')
       }
       if (typeof window !== 'undefined' && data.pin_setup_token) {
         sessionStorage.setItem('azt_pin_setup_token', data.pin_setup_token)
