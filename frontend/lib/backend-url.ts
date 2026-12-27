@@ -1,10 +1,24 @@
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '0.0.0.0'])
 
+export function sanitizeEnvValue(value: string | undefined | null): string {
+  if (!value) return ''
+  let cleaned = value.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (
+    cleaned.length >= 2 &&
+    cleaned[0] === cleaned[cleaned.length - 1] &&
+    (cleaned[0] === '"' || cleaned[0] === "'")
+  ) {
+    cleaned = cleaned.slice(1, -1).trim()
+  }
+  return cleaned
+}
+
 export function splitUrlList(value: string | undefined | null): string[] {
-  if (!value) return []
-  return value
+  const cleaned = sanitizeEnvValue(value)
+  if (!cleaned) return []
+  return cleaned
     .split(',')
-    .map((entry) => entry.trim().replace(/\/$/, ''))
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
     .filter(Boolean)
 }
 
@@ -30,6 +44,17 @@ export function firstUsableBackendUrl(...values: Array<string | undefined | null
     return candidate
   }
   return null
+}
+
+export function getServerBackendUrl(env: Record<string, string | undefined> = process.env): string | null {
+  return firstUsableBackendUrl(
+    env.BACKEND_API_URL,
+    env.BACKEND_API_URL_4,
+    env.BACKEND_API_URL_3,
+    env.BACKEND_API_URL_2_2,
+    env.BACKEND_API_URL_2,
+    env.NEXT_PUBLIC_API_URL
+  )
 }
 
 export function resolvePublicApiBaseUrl(value: string | undefined | null): string {

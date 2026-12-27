@@ -3,8 +3,8 @@ Adaptive Zero Trust-AI Framework Backend API
 Production FastAPI Application for Continuous Multi-Factor Authentication in Hybrid Cloud Security
 """
 import sys
+import asyncio
 if sys.platform == "win32":
-    import asyncio
     try:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     except Exception:
@@ -36,6 +36,7 @@ from neon_network import (
     diagnose_neon_http_endpoint,
 )
 from email_service import EmailDeliveryError, email_service_configured, send_email
+from env_config import clean_env_value, first_env_url, normalize_url, normalize_url_list
 from password_reset import PasswordResetService
 from pdf_report import build_activity_statement_pdf, format_audit_reason_en, format_timestamp_ist
 
@@ -104,8 +105,8 @@ def _check_pin_enrollment_eligibility(
         return False, deadline
     return True, deadline
 
-NEON_AUTH_URL = (os.getenv("NEON_AUTH_URL") or os.getenv("NEON_AUTH_BASE_URL") or os.getenv("NEXT_PUBLIC_NEON_AUTH_URL", "")).rstrip("/")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+NEON_AUTH_URL = first_env_url("NEON_AUTH_URL", "NEON_AUTH_BASE_URL", "NEXT_PUBLIC_NEON_AUTH_URL")
+FRONTEND_URL = normalize_url(os.getenv("FRONTEND_URL")) or "http://localhost:3000"
 _resend_cooldowns: Dict[str, datetime] = {}
 
 # Initialize Services
@@ -352,13 +353,13 @@ _default_origins = (
     if _app_env in ("production", "prod")
     else "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001"
 )
-_origins_env = os.getenv("ALLOWED_ORIGINS", _default_origins)
-ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in _origins_env.split(",") if o.strip() and o.strip() != "*"]
-_frontend_url_env = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
-if _frontend_url_env and _frontend_url_env.startswith(("http://", "https://")) and _frontend_url_env not in ALLOWED_ORIGINS:
+_origins_env = clean_env_value(os.getenv("ALLOWED_ORIGINS")) or _default_origins
+ALLOWED_ORIGINS = normalize_url_list(_origins_env)
+_frontend_url_env = normalize_url(os.getenv("FRONTEND_URL")) or normalize_url(os.getenv("APP_URL"))
+if _frontend_url_env and _frontend_url_env not in ALLOWED_ORIGINS:
     ALLOWED_ORIGINS.append(_frontend_url_env)
 if not ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS = [o.strip() for o in _default_origins.split(",")]
+    ALLOWED_ORIGINS = normalize_url_list(_default_origins)
 
 app.add_middleware(
     CORSMiddleware,
@@ -490,32 +491,51 @@ async def jwks_health():
 async def neon_auth_health():
     """Active DNS/TLS/HTTPS diagnostic check for Neon Auth & email delivery"""
     from security import get_jwks_status
-    endpoint_diag = await asyncio.to_thread(diagnose_neon_http_endpoint, NEON_AUTH_URL, "/ok", 6.0)
-    jwks_diag = get_jwks_status()
-    payload = {
-        "status": "healthy" if endpoint_diag.get("reachable") else ("unconfigured" if not endpoint_diag.get("configured") else "unhealthy"),
-        "neon_auth": endpoint_diag,
-        "jwks": {
-            "status": jwks_diag.get("status"),
-            "reachable": jwks_diag.get("reachable"),
-            "active_keys_count": jwks_diag.get("active_keys_count"),
-            "dns_source": jwks_diag.get("dns_source"),
-            "error_category": jwks_diag.get("error_category"),
-        },
-        "smtp_configured": email_service_configured(),
-    }
-    if endpoint_diag.get("configured") and not endpoint_diag.get("reachable"):
-        return JSONResponse(status_code=503, content=payload)
-    return payload
+    try:
+        endpoint_diag = await asyncio.to_thread(diagnose_neon_http_endpoint, NEON_AUTH_URL, "/ok", 6.0)
+        jwks_diag = get_jwks_status()
+        payload = {
+            "status": "healthy" if endpoint_diag.get("reachable") else ("unconfigured" if not endpoint_diag.get("configured") else "unhealthy"),
+            "neon_auth": endpoint_diag,
+            "jwks": {
+                "status": jwks_diag.get("status"),
+                "reachable": jwks_diag.get("reachable"),
+                "active_keys_count": jwks_diag.get("active_keys_count"),
+                "dns_source": jwks_diag.get("dns_source"),
+                "error_category": jwks_diag.get("error_category"),
+                "error_detail": jwks_diag.get("error_detail"),
+            },
+            "config_warnings": jwks_diag.get("config_warnings", []),
+            "smtp_configured": email_service_configured(),
+        }
+        if endpoint_diag.get("configured") and not endpoint_diag.get("reachable"):
+            return JSONResponse(status_code=503, content=payload)
+        return payload
+    except Exception as exc:
+        diag = classify_neon_error(exc, NEON_AUTH_URL)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "neon_auth": {
+                    "configured": bool(NEON_AUTH_URL),
+                    "reachable": False,
+                    "category": diag["category"],
+                    "message": diag["message"],
+                },
+            },
+        )
 
 @app.get("/health/admin", tags=["Health"])
 @app.get("/api/health/admin", tags=["Health"])
 async def admin_health():
     """Diagnostic check for server-side admin authentication configuration"""
-    configured_key = (os.getenv("ADMIN_ACCESS_KEY") or "").strip()
-    return {
-        "status": "configured" if configured_key else "not_configured"
-    }
+    configured_key = clean_env_value(os.getenv("ADMIN_ACCESS_KEY"))
+    payload = {"status": "configured" if configured_key else "not_configured"}
+    if not configured_key:
+        payload["missing"] = ["ADMIN_ACCESS_KEY"]
+        payload["message"] = "Set ADMIN_ACCESS_KEY in the backend service environment to enable admin login."
+    return payload
 
 # ============================================================================
 # AUTHENTICATION ENDPOINTS (REGISTER, VERIFY, CAPTCHA, OTP, PIN, MFA)
@@ -2656,7 +2676,7 @@ async def get_my_profile(
     if user_id == "admin":
         return {
             "id": "admin",
-            "email": current_user.get("email") or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+            "email": current_user.get("email") or clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal",
             "name": "System Administrator",
             "role": "admin",
             "mfa_enabled": True,
@@ -3160,24 +3180,30 @@ async def admin_login(req: AdminLoginRequest, request: Request, conn: DatabaseCo
             headers={"Retry-After": str(lock_rem)},
         )
 
-    configured_key = (os.getenv("ADMIN_ACCESS_KEY") or "").strip()
+    configured_key = clean_env_value(os.getenv("ADMIN_ACCESS_KEY"))
     if not configured_key:
         raise HTTPException(
             status_code=503,
-            detail="Admin authentication is not configured on the server."
+            detail=(
+                "Admin authentication is not configured on the server. "
+                "Set ADMIN_ACCESS_KEY in the backend service environment and restart the service."
+            ),
         )
 
     provided_key = req.key.strip()
     if not provided_key:
         raise HTTPException(status_code=400, detail="Secure access key is required.")
 
-    if not secrets.compare_digest(provided_key, configured_key):
+    # Hash both values before comparing so comparison time never depends on key length.
+    provided_digest = hashlib.sha256(provided_key.encode("utf-8")).digest()
+    configured_digest = hashlib.sha256(configured_key.encode("utf-8")).digest()
+    if not secrets.compare_digest(provided_digest, configured_digest):
         await rate_limiter.record_failed_attempt("admin_login:global", max_attempts=5, lockout_seconds=900)
         raise HTTPException(status_code=401, detail="Invalid admin key")
 
     await rate_limiter.clear_failed_attempts("admin_login:global")
 
-    admin_email = os.getenv("ADMIN_EMAIL", "admin@gateway.internal")
+    admin_email = clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal"
     admin_session_id = str(uuid.uuid4())
     exp_dt = datetime.now(timezone.utc) + timedelta(hours=8)
     token = create_access_token(
@@ -4258,7 +4284,7 @@ async def get_audit_logs(
         elif details_email:
             resolved_email = f"{details_email} (Deleted)" if action_name == "ADMIN_USER_DELETED" else details_email
         elif action_name.startswith("ADMIN_") or (parsed_details and parsed_details.get("performed_by") == "admin"):
-            resolved_email = os.getenv("ADMIN_EMAIL", "admin@gateway.internal")
+            resolved_email = clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal"
         elif r[1]:
             resolved_email = "Deleted / Unavailable"
         else:
@@ -4676,7 +4702,7 @@ async def get_user_profile(
         return {
             "user_id": "admin",
             "name": "System Administrator",
-            "email": current_user.get("email") or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+            "email": current_user.get("email") or clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal",
             "role": "admin",
             "permissions": _role_permissions("admin"),
             "account_status": "ACTIVE",
