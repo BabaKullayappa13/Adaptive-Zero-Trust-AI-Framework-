@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
+import { firstUsableBackendUrl } from '../../../../lib/backend-url'
 
 const SESSION_TTL_SECONDS = 60 * 60 * 8
 
@@ -17,18 +18,10 @@ function getSessionSecret(): string | null {
 }
 
 function getBackendUrl(): string | null {
-  const raw =
-    process.env.BACKEND_API_URL ||
-    process.env.NEXT_PUBLIC_API_URL ||
-    (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : '')
-  if (!raw) return null
-  try {
-    const parsed = new URL(raw)
-    if (!['http:', 'https:'].includes(parsed.protocol)) return null
-    return raw.replace(/\/$/, '')
-  } catch {
-    return null
-  }
+  return (
+    firstUsableBackendUrl(process.env.BACKEND_API_URL, process.env.NEXT_PUBLIC_API_URL) ||
+    (process.env.NODE_ENV !== 'production' ? 'http://localhost:8000' : null)
+  )
 }
 
 function isSameOriginRequest(request: Request): boolean {

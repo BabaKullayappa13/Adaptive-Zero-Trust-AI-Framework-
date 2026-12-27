@@ -7,14 +7,19 @@ const configuredBackendUrls = [
   process.env.BACKEND_API_URL_2_2,
   process.env.BACKEND_API_URL_2,
   process.env.NEXT_PUBLIC_API_URL,
-]
+].flatMap((value) =>
+  (value || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+)
 
 function isUsableBackendUrl(value) {
   if (!value) return false
   try {
     const url = new URL(value)
     if (!['http:', 'https:'].includes(url.protocol)) return false
-    if (url.hostname === 'localhost' && process.env.VERCEL) return false
+    if ((url.hostname === 'localhost' || url.hostname === '127.0.0.1') && process.env.VERCEL) return false
     if (url.hostname.includes('example.com') || (frontendHost && url.hostname === frontendHost)) return false
     return true
   } catch {
@@ -27,7 +32,7 @@ const resolvedBackendUrl = configuredBackendUrls.find(isUsableBackendUrl)
 if (!resolvedBackendUrl && isProductionDeploy) {
   throw new Error('[next.config.mjs] FATAL: BACKEND_API_URL (or NEXT_PUBLIC_API_URL) must be configured in production. Hardcoded production fallbacks are disabled.')
 }
-const backendApiUrl = resolvedBackendUrl || 'http://localhost:8000'
+const backendApiUrl = (resolvedBackendUrl || 'http://localhost:8000').replace(/\/$/, '')
 
 const nextConfig = {
   reactStrictMode: true,
