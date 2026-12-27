@@ -1,7 +1,6 @@
 {
-  "buildCommand": "pnpm --dir frontend build",
-  "devCommand": "pnpm --dir frontend dev",
-  "installCommand": "pnpm install --frozen-lockfile",
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "outputDirectory": "frontend/.next"
+  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "pnpm run build"
 }
