@@ -33,7 +33,7 @@ CHAPTER_4 = {
                 "- Python (Backend `3.12+` virtual environment / System `3.14` tooling): Powers FastAPI HTTP endpoints, "
                 "asynchronous psycopg/aiosqlite persistence, cryptographic JWT/bcrypt security logic, scikit-learn ML pipelines, "
                 "SHAP-aligned XAI computation, and ReportLab PDF statement synthesis.\n"
-                "- TypeScript (`^5.3.3`) & TSX: Enforces strict compile-time typing across all 36 Next.js App Router pages, "
+                "- TypeScript (`^5.3.3`) & TSX: Enforces strict compile-time typing across all 37 Next.js App Router pages, "
                 "custom continuous telemetry trackers, Zustand state stores, and Recharts dashboards.\n"
                 "- SQL (PostgreSQL 16 Dialect & SQLite 3 Compatibility Layer): Defines normalized relational tables, parameterized "
                 "queries, and idempotent startup schema creation across dual database backends."
@@ -46,7 +46,7 @@ CHAPTER_4 = {
                 "- Backend API & Validation: FastAPI `0.115.6`, Uvicorn `0.34.0`, Pydantic `2.10.5`, HTTPX `>=0.28.1`.\n"
                 "- Cryptography & Identity: PyJWT `2.8.0` (HS256 + RS256/EdDSA JWKS verification), Passlib `1.7.4` with "
                 "bcrypt `4.0.1`, cryptography `>=43.0.0`, PyOTP `2.9.0`.\n"
-                "- Machine Learning & Data Engineering: scikit-learn `1.6.1`, NumPy `2.1.3`, Pandas `2.2.3`, joblib `1.3.2`, "
+                "- Machine Learning & Data Engineering: scikit-learn `1.6.1`, XGBoost `3.5.0`, LightGBM `4.7.0`, CatBoost `1.2.10`, Optuna `5.1.0`, NumPy `2.1.3`, Pandas `2.2.3`, joblib `1.3.2`, "
                 "Pillow `>=10.0.0`.\n"
                 "- Frontend Interface: Next.js `14.2.35`, React `18.2`, Tailwind CSS `3.3.6`, Zustand `4.4.1`, Axios `1.6.2`, "
                 "Recharts `2.10.3`, SWR `2.2.4`, date-fns `2.30.0`, Lucide Icons `0.294.0`."
@@ -105,7 +105,7 @@ CHAPTER_5 = {
                 "Client Presentation and DOM Continuous Telemetry Agent; (2) Same-Origin Next.js BFF Proxy and FastAPI Policy "
                 "Enforcement Point applying CSRF origin checks, HTTP security headers, rate limiting, and session lock gating; "
                 "(3) Policy Decision Point uniting dynamic trust equations, Isolation Forest behavioral scoring, 17-class "
-                "HistGradientBoosting threat classification, and SHAP-aligned XAI attribution; and (4) Persistent Storage and "
+                "Optuna-tuned Soft-Voting threat classification (XGBoost + LightGBM + CatBoost), and SHAP-aligned XAI attribution; and (4) Persistent Storage and "
                 "Identity Federation backed by Neon PostgreSQL, Neon Auth, SQLite fallback, and serialized ML artifact bundles."
             ),
             "figure_ref": "fig_5_1_system_architecture.png",
@@ -189,8 +189,8 @@ CHAPTER_5 = {
             "id": "5.9",
             "title": "AI/ML Risk Scoring & Hybrid Cloud ZTA Workflow",
             "content": (
-                "Figure 5.10 shows how Isolation Forest behavioral anomaly probability, HistGradientBoosting multi-class threat "
-                "classification, and contextual indicators feed Private Core versus Public Cloud Zero Trust policy evaluators "
+                "Figure 5.10 shows how Isolation Forest behavioral anomaly probability, XGBoost + LightGBM + CatBoost Soft-Voting "
+                "multi-class threat classification, and contextual indicators feed Private Core versus Public Cloud Zero Trust policy evaluators "
                 "prior to generating XAI attributions and persistence records."
             ),
             "figure_ref": "fig_5_10_ml_and_zta_workflow.png",
@@ -199,7 +199,7 @@ CHAPTER_5 = {
             "id": "5.10",
             "title": "Database Design and Schema Specifications",
             "content": (
-                "The persistence layer (`backend/database.py`) manages over 30 normalized tables initialized idempotently at "
+                "The persistence layer (`backend/database.py`) manages 34 normalized relational tables initialized idempotently at "
                 "startup (using `CREATE TABLE IF NOT EXISTS` statements executed individually for SQLite compatibility and safely "
                 "on PostgreSQL). Table 5.1 outlines the primary entities governing identity, continuous sessions, AI auditing, and "
                 "hybrid cloud telemetry."
@@ -211,10 +211,10 @@ CHAPTER_5 = {
             "title": "Module Architecture Overview",
             "content": (
                 "The platform is organized into cohesive backend service modules (`main.py`, `security.py`, `database.py`, "
-                "`ml_models.py`, `explainable_ai.py`, `hybrid_cloud.py`, `federated_learning.py`, `image_classifier.py`, "
-                "`neon_auth_integration.py`, `continuous_engine.py`, `report_pdf.py`) paired with modular Next.js App Router "
-                "pages, same-origin BFF route handlers (`/api/neon-auth/*`, `/api/[...path]`), and shared UI utilities "
-                "(`frontend/src/lib/`)."
+                "`ml_dataset_pipeline.py`, `ml_base_paper_models.py`, `ml_model_training.py`, `explainable_ai.py`, `hybrid_cloud.py`, "
+                "`federated_learning.py`, `image_classifier.py`, `neon_network.py`, `continuous_auth.py`, `trust_risk_engine.py`, "
+                "`pdf_report.py`) paired with modular Next.js App Router pages (37 page routes), same-origin BFF route handlers "
+                "(`/api/neon-auth/*`, `/api/admin/*`), and shared UI utilities (`frontend/lib/`)."
             ),
         },
     ],
@@ -365,12 +365,12 @@ CHAPTER_6 = {
             "title": "Module 9 — Machine Learning Anomaly & Intrusion Detection Engine",
             "content": (
                 "1. Purpose: Provide dual-stream AI threat detection over behavioral telemetry and 78-feature CICIDS2017 network flows.\n"
-                "2. Working Procedure: `ml_models.py` runs an Isolation Forest (`n_estimators=120`) for unsupervised behavioral drift "
-                "plus a stratified pipeline (`SimpleImputer`, `StandardScaler`, `RFE(15)`, `HistGradientBoostingClassifier`) trained "
-                "over 350,000 flows and validated on 75,000/75,000 splits.\n"
+                "2. Working Procedure: `ml_model_training.py` and `ml_dataset_pipeline.py` pair an Isolation Forest (`n_estimators=120`) for unsupervised behavioral drift "
+                "with a leak-free 82-feature pipeline (70 non-zero-variance CICFlowMeter features + 12 deterministic kinematic ratios) and Optuna-tuned "
+                "Soft-Voting Ensemble (`XGBoost + LightGBM + CatBoost`) trained over 350,000 flows and validated strictly on 75,000/75,000 splits.\n"
                 "3. Input and Output: Input: Behavioral vector or 78-dim network flow; Output: `{predicted_class, attack_probability, "
                 "anomaly_score, inference_ms}`.\n"
-                "4. Technologies Used: scikit-learn `1.6.1`, NumPy, Pandas, joblib artifact caching.\n"
+                "4. Technologies Used: scikit-learn `1.6.1`, XGBoost `3.5.0`, LightGBM `4.7.0`, CatBoost `1.2.10`, Optuna `5.1.0`, NumPy, Pandas, joblib artifact caching.\n"
                 "5. Implementation Details: Exposes 5 explicit lifecycle states (`Trained`, `Loaded`, `Not Trained`, `Error`, `Unavailable`) "
                 "with zero silent null coercion.\n"
                 "6. Security Considerations: Retraining endpoints (`/api/admin/train`) require verified administrator session cookies."
@@ -480,12 +480,12 @@ TABLES_CH4_TO_CH6 = {
         "caption": "Table 4.2: Verified Software Stack & Exact Dependency Versions",
         "headers": ["Layer / Component", "Technology / Package", "Verified Version", "Role in System"],
         "rows": [
-            ["Frontend Framework", "Next.js / React / TypeScript", "14.2.35 / 18.2 / 5.3.3", "36 App Router pages, SSR & Same-Origin BFF proxy"],
+            ["Frontend Framework", "Next.js / React / TypeScript", "14.2.35 / 18.2 / 5.3.3", "37 App Router pages, SSR & Same-Origin BFF proxy"],
             ["UI Styling & Charts", "Tailwind CSS / Recharts / Zustand", "3.3.6 / 2.10.3 / 4.4.1", "Dark SOC theme, real-time telemetry charts & store"],
             ["Backend API Server", "FastAPI / Uvicorn / Pydantic", "0.115.6 / 0.34.0 / 2.10.5", "112 async REST routes, schema validation & OpenAPI"],
             ["Auth & Cryptography", "PyJWT / Passlib / bcrypt / cryptography", "2.8.0 / 1.7.4 / 4.0.1 / >=43", "JWT signing/JWKS, password & 6-digit PIN hashing"],
             ["Database Drivers", "psycopg + pool / aiosqlite", "3.2.3 / 3.2.6 / >=0.20.0", "Neon Cloud PostgreSQL primary + local SQLite fallback"],
-            ["AI & Data Stack", "scikit-learn / NumPy / Pandas / joblib", "1.6.1 / 2.1.3 / 2.2.3 / 1.3.2", "HistGradientBoosting, RF, SVM, Isolation Forest, RFE, PCA"],
+            ["AI & Data Stack", "scikit-learn / XGBoost / LightGBM / CatBoost / Optuna", "1.6.1 / 3.5.0 / 4.7.0 / 1.2.10 / 5.1.0", "82-feature Soft-Voting Ensemble, HistGB, RF, Isolation Forest"],
             ["PDF & Media Utils", "ReportLab / Pillow / HTTPX", ">=4.0.0 / >=10.0.0 / >=0.28.1", "PDF activity statements, image entropy, Neon Auth calls"],
             ["QA & Testing", "pytest / Playwright / Chrome", ">=8.3.4 / ^1.59.1", "Automated backend unit/security & Chromium browser E2E"],
         ],
@@ -509,7 +509,7 @@ TABLES_CH4_TO_CH6 = {
         "rows": [
             ["NFR-01", "Role & Data Isolation", "Strict RBAC separation blocking operator JWTs from `/api/admin/*` (401/403) & scoping user logs."],
             ["NFR-02", "Replay & CSRF Guard", "Single-use atomic MFA/reset tokens, JTI revocation tracking, & Origin/Referer enforcement."],
-            ["NFR-03", "Inference Speed", "Sub-millisecond per-flow classification (0.136 ms HistGradientBoosting test latency)."],
+            ["NFR-03", "Inference Speed", "Sub-millisecond per-flow classification (0.2651 ms Soft-Voting test batch latency)."],
             ["NFR-04", "Audit Timezone Uniformity", "UTC database persistence formatted consistently to `Asia/Kolkata` (IST) across portal & PDFs."],
             ["NFR-05", "Reliability & Fallback", "Automatic DoH DNS resolution fallback and seamless SQLite initialization if Postgres fails."],
             ["NFR-06", "Zero-Null UI Safety", "Defensive numeric guards preventing runtime `toFixed()` crashes across dashboards."],
@@ -535,19 +535,19 @@ TABLES_CH4_TO_CH6 = {
         "headers": ["Mod #", "Module Name", "Primary File(s)", "Auth Scope"],
         "rows": [
             ["M01", "Registration & Password Rules", "backend/main.py, security.py, register/page.tsx", "Public"],
-            ["M02", "Neon Auth Integration & OTP", "backend/neon_auth_integration.py, frontend/src/app/api/*", "Managed IdP"],
+            ["M02", "Neon Auth Integration & OTP", "backend/neon_network.py, frontend/app/api/*", "Managed IdP"],
             ["M03", "Two-Stage Login MFA", "backend/main.py, login/page.tsx", "Public -> MFA"],
             ["M04", "Secure PIN Setup & Reset", "backend/main.py, setup-secure-pin, reset-secure-pin", "Challenge / HttpOnly Cookie"],
             ["M05", "Forgot Password Flow", "backend/main.py, forgot-password, reset-password", "OTP Verified"],
-            ["M06", "Continuous Behavioral Auth", "behaviorTracker.ts, continuous_engine.py", "Authenticated"],
+            ["M06", "Continuous Behavioral Auth", "behaviorTracker.ts, continuous_auth.py", "Authenticated"],
             ["M07", "HTTP 423 Inactivity Lock", "backend/main.py, security.py, SessionLockModal.tsx", "Authenticated"],
-            ["M08", "Zero Trust Policy Engine", "backend/main.py, hybrid_cloud.py, database.py", "PDP / Admin CRUD"],
-            ["M09", "ML Anomaly & CICIDS Classifier", "backend/ml_models.py, backend/models/*", "Auth / Admin Train"],
+            ["M08", "Zero Trust Policy Engine", "backend/main.py, zero_trust_policy.py, trust_risk_engine.py", "PDP / Admin CRUD"],
+            ["M09", "ML Anomaly & CICIDS Classifier", "backend/ml_dataset_pipeline.py, ml_model_training.py, models/*", "Auth / Admin Train"],
             ["M10", "Explainable AI (SHAP-Aligned)", "backend/explainable_ai.py, dashboard/xai/page.tsx", "User / Admin"],
-            ["M11", "Hybrid Cloud Gateway (Scoped)", "backend/hybrid_cloud.py, frontend/src/app/cloud", "Auth / Admin"],
+            ["M11", "Hybrid Cloud Gateway (Scoped)", "backend/hybrid_cloud.py, frontend/app/cloud", "Auth / Admin"],
             ["M12", "Federated Learning Prototype", "backend/federated_learning.py, admin/federated-learning", "Auth / Admin"],
             ["M13", "User Console & Audit Activities", "dashboard/page.tsx, dashboard/audit/page.tsx", "User Scoped"],
-            ["M14", "Admin SOC Portal & PDF Reports", "admin/*/page.tsx, report_pdf.py, main.py", "Admin HttpOnly Cookie"],
+            ["M14", "Admin SOC Portal & PDF Reports", "admin/*/page.tsx, pdf_report.py, main.py", "Admin HttpOnly Cookie"],
             ["M15", "Media Check & Data Provenance", "image_classifier.py, DATA_PROVENANCE.md", "Admin / Global"],
         ],
     },

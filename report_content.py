@@ -49,16 +49,18 @@ PRELIMINARY = {
         "inactivity lock.\n\n"
         "Network flow threat classification is benchmarked over a verified 500,000-record stratified "
         "CICIDS2017 Unified Multi-Class Dataset spanning 78 numerical flow features across 13 original attack "
-        "categories and 4 extended 2026 attack variants. Using Recursive Feature Elimination (15 features) and "
-        "Principal Component Analysis (10 components, 70.03% explained variance), the production "
-        "HistGradientBoostingClassifier achieves 92.36% 17-class accuracy (92.35% weighted F1, 0.9965 macro "
-        "OvR ROC-AUC) and 99.97% binary benign-vs-attack accuracy (100.00% attack recall, 0.05% false positive "
-        "rate, 0.136 ms per-flow test latency), paired with SHAP-aligned plain-English Explainable AI (XAI) "
-        "records. Modules lacking live external infrastructure—including the local four-partition FedAvg "
-        "prototype, hybrid-cloud gateway simulator, and untagged image inspection endpoint—are transparently "
-        "scoped and labeled without fabricated results. Verification across Next.js production builds (41/41 "
-        "routes), automated backend test suites, and end-to-end Chromium browser execution (12/12 specs) "
-        "confirms security correctness, auditability, and operational stability."
+        "categories and 4 extended 2026 attack variants. Advancing from our Phase I Recursive Feature Elimination "
+        "(RFE-15 + PCA-10) HistGradientBoosting baseline (92.36% 17-class accuracy, 99.97% binary accuracy) to a "
+        "leak-free Phase II pipeline retaining 70 non-zero-variance raw attributes plus 12 kinematic flow ratios "
+        "(82 engineered features) with Optuna hyperparameter optimization across 7 models and ensembles, the "
+        "selected XGBoost + LightGBM + CatBoost Soft-Voting Ensemble achieves 96.72% 17-class accuracy (96.70% "
+        "weighted F1, 95.42% macro F1, 0.9991 macro OvR ROC-AUC) and 100.00% binary benign-vs-attack detection "
+        "(35,808 TP / 39,192 TN / 0 FP / 0 FN, 0.2651 ms per-flow test batch latency), paired with SHAP-aligned "
+        "plain-English Explainable AI (XAI) records. Modules lacking live external infrastructure—including the "
+        "local four-partition FedAvg prototype, hybrid-cloud gateway simulator, and untagged image inspection "
+        "endpoint—are transparently scoped and labeled without fabricated results. Verification across Next.js "
+        "production builds (41/41 routes), automated backend test suites, and end-to-end Chromium browser execution "
+        "(12/12 specs) confirms security correctness, auditability, and operational stability."
     ),
     "acknowledgement": (
         "The completion of this B.Tech final-year major project report reflects the sustained academic guidance, "
@@ -142,10 +144,10 @@ LIST_OF_FIGURES = [
     ("Figure 5.9", "Secure PIN Reset Workflow Using Neon Auth Sign-In OTP & HttpOnly Server Session", "fig_5_9_auth_and_pin_recovery_workflow.png"),
     ("Figure 5.10", "Dual-Stream AI/ML Risk Scoring and Private/Public Hybrid Cloud ZTA Decision Flow", "fig_5_10_ml_and_zta_workflow.png"),
     ("Figure 7.1", "17-Class Distribution in CICIDS2017 Unified Dataset (500,000 Flows)", "fig_7_1_dataset_class_distribution.png"),
-    ("Figure 7.2", "17-Class CICIDS2017 Multi-Classifier Benchmark (Train, Validation & Held-Out Test)", "fig_7_2_model_benchmark_comparison.png"),
-    ("Figure 7.3", "Binary Attack-vs-Benign Confusion Matrix & Per-Class F1-Score Breakdown (Gradient Boosting)", "fig_7_3_confusion_matrix.png"),
-    ("Figure 7.4", "Top 15 RFE-Selected CICIDS2017 Feature Importances (Gradient Boosting)", "fig_7_4_rfe_feature_importance.png"),
-    ("Figure 7.5", "Base Paper Benchmark Comparison & Per-Flow Test Inference Latency Analysis", "fig_7_5_base_paper_and_latency.png"),
+    ("Figure 7.2", "17-Class CICIDS2017 Phase II Multi-Classifier Benchmark vs. Phase I Baseline (75,000 Held-Out Test)", "fig_7_2_model_benchmark_comparison.png"),
+    ("Figure 7.3", "Binary Confusion Matrix & Per-Class F1-Score Evaluation (XGBoost + LightGBM + CatBoost Soft-Voting)", "fig_7_3_confusion_matrix.png"),
+    ("Figure 7.4", "Top 15 Selected Features Across the 82-Feature Phase II Pipeline", "fig_7_4_rfe_feature_importance.png"),
+    ("Figure 7.5", "Base Paper Comparison & Phase II Per-Flow Inference Latency Analysis", "fig_7_5_base_paper_and_latency.png"),
     ("Figure 8.1", "Public Landing Portal & Zero Trust Platform Entry Interface", "landing_page.png"),
     ("Figure 8.2", "User Registration Screen with Real-Time 5-Rule Strong Password Checklist", "register_page.png"),
     ("Figure 8.3", "Operator Login Interface with Password Visibility & Forgot Password Recovery", "login_page.png"),
@@ -163,7 +165,7 @@ LIST_OF_FIGURES = [
     ("Figure 8.15", "Admin Threat Simulation & Response Lab with Real-Time Policy Enforcement", "admin_threat_simulation.png"),
     ("Figure 8.16", "Admin User Management Console Demonstrating Safe Confirmation & Account Deletion", "admin_users_deleted.png"),
     ("Figure 8.17", "Admin Immutable Audit Trail with Asia/Kolkata Timestamps & English Reason Explanations", "admin_audit_logs.png"),
-    ("Figure 8.18", "Admin AI Monitoring & CICIDS2017 Dataset Intelligence Dashboard", "admin_xai_dataset_intel.png"),
+    ("Figure 8.18", "Admin AI Monitoring & CICIDS2017 Dataset Intelligence Dashboard (Phase I Baseline Capture)", "admin_xai_dataset_intel.png"),
     ("Figure 8.19", "Hybrid Cloud Security Gateway Topology & Private/Public Risk Posture", "admin_cloud_gateways.png"),
     ("Figure 8.20", "Federated Learning Prototype Console & Round Progression Telemetry", "admin_federated_learning.png"),
     ("Figure 8.21", "FastAPI OpenAPI / Swagger Documentation Portal Verification", "fastapi_swagger_docs.png"),
@@ -179,9 +181,9 @@ LIST_OF_TABLES = [
     ("Table 5.1", "Primary PostgreSQL / SQLite Database Tables & Key Relationships"),
     ("Table 6.1", "Overview of the 15 Verified Architectural & Functional Modules"),
     ("Table 7.1", "CICIDS2017 Unified Dataset Verification & Provenance Breakdown (500,000 Flows)"),
-    ("Table 7.2", "17-Class Classifier Benchmark Results Across Train, Validation, and Test Partitions"),
-    ("Table 7.3", "Binary Benign-vs-Attack Detection Performance & Confusion Matrix Statistics"),
-    ("Table 7.4", "Top 15 RFE-Selected CICIDS2017 Feature Importances (Gradient Boosting)"),
+    ("Table 7.2", "Dual-Phase 17-Class Classifier Benchmark Results (Phase I Baseline & Phase II Optuna 7-Model Suite)"),
+    ("Table 7.3", "Phase II Binary Benign-vs-Attack Detection Performance & Confusion Matrix Statistics"),
+    ("Table 7.4", "Top 15 Selected Features (82-Feature Phase II Pipeline) & Cross-Validation Audit"),
     ("Table 7.5", "Five-State ML Model Governance Telemetry Exposure (Zero-Null-Safety Architecture)"),
     ("Table 8.1", "Security Hardening Verification Matrix (Fixes M1-M10 & Session Controls)"),
     ("Table 8.2", "Consolidated Automated Pytest, Next.js Build, and Playwright Chromium E2E Results"),
