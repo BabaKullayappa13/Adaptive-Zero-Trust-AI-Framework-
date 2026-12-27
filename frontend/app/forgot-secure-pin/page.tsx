@@ -1,9 +1,9 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ArrowRight, CheckCircle2, KeyRound, Mail, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { useAuthStore } from '@/lib/auth-store'
+import { getRetryAfterSeconds, useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 function ForgotSecurePinContent() {
@@ -16,34 +16,66 @@ function ForgotSecurePinContent() {
   const [localError, setLocalError] = useState('')
   const [localSuccess, setLocalSuccess] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [cooldown, setCooldown] = useState(0)
+  const requestInFlight = useRef(false)
 
   useEffect(() => {
-    if (initialEmail) setEmail(initialEmail)
+    if (initialEmail) {
+      setEmail(initialEmail)
+      return
+    }
+    if (typeof window !== 'undefined') {
+      const stored = sessionStorage.getItem('azt_pin_recovery_email')
+      if (stored) setEmail(stored)
+    }
   }, [initialEmail])
+
+  useEffect(() => {
+    if (cooldown <= 0) return
+    const timer = setTimeout(() => setCooldown((value) => Math.max(0, value - 1)), 1000)
+    return () => clearTimeout(timer)
+  }, [cooldown])
 
   const busy = submitting || isLoading
 
   const handleRequest = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (busy) return
+    if (busy || requestInFlight.current || cooldown > 0) return
     setLocalError('')
     setLocalSuccess('')
 
-    if (!email.trim()) {
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail) {
       setLocalError('Please enter your account email address.')
       return
     }
 
+    requestInFlight.current = true
     setSubmitting(true)
     try {
-      const res = await forgotSecurePin(email.trim())
+      const res = await forgotSecurePin(trimmedEmail)
+      const cooldownSeconds =
+        typeof res.cooldown_seconds === 'number' && res.cooldown_seconds > 0 ? res.cooldown_seconds : 30
+      const otpExpiresIn =
+        typeof res.expires_in_seconds === 'number' && res.expires_in_seconds > 0 ? res.expires_in_seconds : 300
+
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('azt_pin_recovery_email', trimmedEmail.toLowerCase())
+        sessionStorage.setItem('azt_pin_recovery_resend_at', String(Date.now() + cooldownSeconds * 1000))
+        sessionStorage.setItem('azt_pin_recovery_otp_expires_at', String(Date.now() + otpExpiresIn * 1000))
+      }
+
       setLocalSuccess(res?.message || 'Verification code sent to your registered email.')
+      setCooldown(cooldownSeconds)
       setTimeout(() => {
-        router.push(`/reset-secure-pin?email=${encodeURIComponent(email.trim())}`)
+        router.push(`/reset-secure-pin?email=${encodeURIComponent(trimmedEmail)}`)
       }, 900)
     } catch (err: any) {
-      setLocalError(err.message || 'Failed to send verification code.')
+      const waitSeconds = getRetryAfterSeconds(err)
+      if (waitSeconds) setCooldown(waitSeconds)
+      setLocalError(err?.message || 'Failed to send verification code. Please try again.')
     } finally {
+      requestInFlight.current = false
       setSubmitting(false)
     }
   }
@@ -71,7 +103,7 @@ function ForgotSecurePinContent() {
 
           <div className="mt-8 flex items-center gap-3 rounded-2xl border border-cyan-400/20 bg-cyan-950/20 p-4 text-xs text-cyan-200">
             <Mail className="size-5 shrink-0 text-cyan-400" />
-            <span>Enter your registered email address to receive a Neon Auth Sign-In OTP verification code.</span>
+            <span>Enter your registered email address to receive a one-time recovery code for your Secure PIN reset.</span>
           </div>
         </div>
 
@@ -95,7 +127,7 @@ function ForgotSecurePinContent() {
               </div>
               <h2 className="text-xl font-bold text-slate-100">Reset Secure PIN</h2>
               <p className="mt-1 text-xs text-slate-400">
-                Verify your identity with a Neon Auth Sign-In OTP to set a new 6-digit Secure PIN
+                Verify your identity with a one-time recovery code to set a new 6-digit Secure PIN
               </p>
             </div>
 
@@ -130,7 +162,7 @@ function ForgotSecurePinContent() {
 
               <button
                 type="submit"
-                disabled={busy || !email.trim()}
+                disabled={busy || !email.trim() || cooldown > 0}
                 aria-busy={busy}
                 className="w-full flex items-center justify-center gap-2 rounded-xl bg-cyan-400 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -138,6 +170,11 @@ function ForgotSecurePinContent() {
                   <>
                     <RefreshCw className="size-4 animate-spin" />
                     Sending OTP...
+                  </>
+                ) : cooldown > 0 ? (
+                  <>
+                    <RefreshCw className="size-4" />
+                    Try again in {cooldown}s
                   </>
                 ) : (
                   <>

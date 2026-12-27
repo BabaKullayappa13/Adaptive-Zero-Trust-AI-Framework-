@@ -84,7 +84,7 @@ interface AuthState {
   verifyPinChallenge: (challengeToken: string, secretPin: string) => Promise<void>
 
   // Recovery & Factor Management
-  forgotSecurePin: (email: string) => Promise<{ message: string }>
+  forgotSecurePin: (email: string) => Promise<ForgotSecurePinResponse>
   verifySecurePinOtp: (email: string, otp: string) => Promise<{ status: string; verified?: boolean; message: string; email?: string }>
   resetSecurePin: (email: string | undefined, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
   changeSecurePin: (currentPassword: string, newSecretPin: string, confirmNewSecretPin: string) => Promise<any>
@@ -119,6 +119,79 @@ async function readApiResponse<T = Record<string, unknown>>(response: Response):
 function apiError(data: Record<string, unknown>, fallback: string) {
   return typeof data.detail === 'string' ? data.detail : typeof data.message === 'string' ? data.message : fallback
 }
+
+export interface ForgotSecurePinResponse {
+  status?: string
+  provider?: string
+  purpose?: string
+  message: string
+  email?: string
+  cooldown_seconds?: number
+  expires_in_seconds?: number
+}
+
+export class AuthApiError extends Error {
+  status: number
+  retryAfter?: number
+  code?: string
+
+  constructor(message: string, options: { status?: number; retryAfter?: number; code?: string } = {}) {
+    super(message)
+    this.name = 'AuthApiError'
+    this.status = options.status ?? 0
+    this.retryAfter = options.retryAfter
+    this.code = options.code
+  }
+}
+
+function secondsFromMessage(message: string): number | undefined {
+  const match = message.match(/(\d+)\s*(?:seconds?|secs?)/i)
+  if (!match) return undefined
+  const seconds = Number(match[1])
+  return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined
+}
+
+export function getRetryAfterSeconds(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const candidate = error as { retryAfter?: unknown; message?: unknown }
+  if (typeof candidate.retryAfter === 'number' && Number.isFinite(candidate.retryAfter) && candidate.retryAfter > 0) {
+    return Math.ceil(candidate.retryAfter)
+  }
+  if (typeof candidate.message === 'string') {
+    return secondsFromMessage(candidate.message)
+  }
+  return undefined
+}
+
+function parseRetryAfterHeader(response: Response): number | undefined {
+  const raw = response.headers.get('retry-after')
+  if (!raw) return undefined
+  const seconds = Number(raw)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds)
+  const retryDate = Date.parse(raw)
+  if (!Number.isNaN(retryDate)) {
+    const diff = Math.ceil((retryDate - Date.now()) / 1000)
+    return diff > 0 ? diff : 1
+  }
+  return undefined
+}
+
+function createApiError(response: Response, data: Record<string, unknown>, fallback: string): AuthApiError {
+  const message = apiError(data, fallback)
+  return new AuthApiError(message, {
+    status: response.status,
+    retryAfter: parseRetryAfterHeader(response) ?? secondsFromMessage(message),
+    code: typeof data.code === 'string' ? data.code : undefined,
+  })
+}
+
+function normalizeAuthError(error: unknown, fallback: string): AuthApiError {
+  if (error instanceof AuthApiError) return error
+  if (error instanceof Error) return new AuthApiError(error.message || fallback, { status: 0 })
+  return new AuthApiError(fallback, { status: 0 })
+}
+
+const forgotPinInFlight = new Map<string, Promise<ForgotSecurePinResponse>>()
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
@@ -220,10 +293,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         body: JSON.stringify({ email: email.trim() })
       })
       const data = await readApiResponse<Record<string, any>>(res)
-      if (!res.ok || data.success === false) throw new Error(data.message || data.detail || 'Failed to resend verification code')
+      if (!res.ok || data.success === false) {
+        throw createApiError(res, data, 'Failed to resend verification code')
+      }
       return data
     } catch (err: any) {
-      throw err
+      throw normalizeAuthError(err, 'Failed to resend verification code')
     }
   },
 
@@ -517,28 +592,44 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  forgotSecurePin: async (email: string) => {
-    set({ isLoading: true, error: null })
-    try {
-      const token = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (token) {
-        headers.Authorization = `Bearer ${token}`
+  forgotSecurePin: (email: string): Promise<ForgotSecurePinResponse> => {
+    const key = email.trim().toLowerCase()
+    const inFlight = forgotPinInFlight.get(key)
+    if (inFlight) return inFlight
+
+    const request = (async () => {
+      set({ isLoading: true, error: null })
+      try {
+        const token = get().accessToken || (typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null)
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+        if (token) {
+          headers.Authorization = `Bearer ${token}`
+        }
+        const res = await fetch('/api/auth/forgot-secure-pin', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({ email: key })
+        })
+        const data = await readApiResponse<ForgotSecurePinResponse & Record<string, unknown>>(res)
+        if (!res.ok) throw createApiError(res, data, 'Failed to request recovery code')
+        return data as ForgotSecurePinResponse
+      } catch (err) {
+        const normalized = normalizeAuthError(err, 'Failed to request recovery code')
+        set({ error: normalized.message })
+        throw normalized
+      } finally {
+        set({ isLoading: false })
       }
-      const res = await fetch('/api/auth/forgot-secure-pin', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ email: email.trim() })
+    })()
+
+    forgotPinInFlight.set(key, request)
+    request
+      .finally(() => {
+        if (forgotPinInFlight.get(key) === request) forgotPinInFlight.delete(key)
       })
-      const data = await readApiResponse<{ message: string; detail?: string }>(res)
-      if (!res.ok) throw new Error(data.detail || 'Failed to request recovery code')
-      return data
-    } catch (err: any) {
-      set({ error: err.message || 'Failed to request recovery code' })
-      throw err
-    } finally {
-      set({ isLoading: false })
-    }
+      .catch(() => {})
+    return request
   },
 
   verifySecurePinOtp: async (email: string, otp: string) => {
@@ -560,11 +651,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         })
       })
       const data = await readApiResponse<{ status: string; verified?: boolean; message: string; email?: string; detail?: string }>(res)
-      if (!res.ok) throw new Error(data.detail || 'Invalid verification code. Please try again.')
+      if (!res.ok) throw createApiError(res, data, 'Unable to verify verification code. Please try again.')
+      if (data.verified !== true && data.status !== 'VERIFIED') {
+        throw new AuthApiError(data.message || 'Unable to verify verification code. Please try again.', { status: res.status || 400 })
+      }
       return data
-    } catch (err: any) {
-      set({ error: err.message || 'Invalid verification code. Please try again.' })
-      throw err
+    } catch (err) {
+      const normalized = normalizeAuthError(err, 'Unable to verify verification code. Please try again.')
+      set({ error: normalized.message })
+      throw normalized
     } finally {
       set({ isLoading: false })
     }
@@ -589,7 +684,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         })
       })
       const data = await readApiResponse<Record<string, any>>(res)
-      if (!res.ok) throw new Error(data.detail || 'Authentication failed. Please verify your identity again.')
+      if (!res.ok) throw createApiError(res, data, 'Authentication failed. Please verify your identity again.')
 
       // Backend revokes all active sessions upon PIN reset; clear local session state
       // immediately so background heartbeats do not trigger a false Session Expired overlay on /auth/login.
@@ -615,9 +710,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       })
 
       return data
-    } catch (err: any) {
-      set({ error: err.message || 'PIN reset failed' })
-      throw err
+    } catch (err) {
+      const normalized = normalizeAuthError(err, 'PIN reset failed')
+      set({ error: normalized.message })
+      throw normalized
     } finally {
       set({ isLoading: false })
     }

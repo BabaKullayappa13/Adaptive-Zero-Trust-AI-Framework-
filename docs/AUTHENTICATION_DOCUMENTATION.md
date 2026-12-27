@@ -29,11 +29,16 @@ Every new account created via `POST /api/auth/register` enforces strict dual-lay
 
 ## 3. Password Recovery & Self-Service Secure PIN Reset via Neon Auth OTP
 
+- **Registration callback URLs (`POST /api/auth/register`):**
+  - OTP-code registrations do **not** forward a `callbackURL` to Neon Auth `/sign-up/email`; Neon Auth dispatches the verification code on sign-up and the frontend owns the redirect to `/verify-email` (then `/setup-secure-pin` when a PIN setup token is issued).
+  - An optional `callback_url` / `callbackURL` request field is accepted only when it is an absolute HTTP(S) URL on an origin listed in `ALLOWED_ORIGINS` / `FRONTEND_URL`, targets `/verify-email`, and contains no credentials, fragments, whitespace, or control characters. Untrusted or malformed values are rejected with `400 Invalid callback URL`.
+  - Server-to-server Neon Auth requests omit the `Origin` header so a missing dashboard domain entry cannot produce false `Invalid origin` / `Invalid callbackURL` failures. For link-based email verification, add the exact production origin to Neon Auth → Configuration → Domains (`neon neon-auth domain add https://<frontend-host>`).
 - **Forgot Password (`/auth/forgot-password`, `/auth/reset-password`):** Integrates directly with Neon Auth Email OTP verification (`emailOtp`) to send time-limited OTP recovery codes and invalidate tokens immediately upon password update.
 - **Secure PIN Reset (`/forgot-secure-pin`, `/reset-secure-pin`):**
-  1. Reuses **existing Neon Auth Sign-In OTP** (`/sign-in/email-otp`) without requiring external SMTP or Resend credentials.
-  2. Submitting the received OTP to `POST /api/auth/verify-secure-pin-otp` verifies the Neon Auth OTP, records a cryptographically hashed single-use token in `pin_reset_tokens`, and issues an **`HttpOnly` `pin_reset_session` cookie** bound strictly to the authenticated user's verified identity.
-  3. `/reset-secure-pin` calls `POST /api/auth/reset-secure-pin`, hashes the new 6-digit Secure PIN (`bcrypt`), marks the token consumed, and revokes all prior active JWT sessions (`user_sessions` + `revoked_tokens`).
+  1. `POST /api/auth/forgot-secure-pin` dispatches a **purpose-bound recovery OTP** through Neon Auth's `forget-password` Email OTP endpoint (`/email-otp/request-password-reset`). This is separate from registration OTPs (`email-verification`) and sign-in OTPs (`sign-in`). The endpoint only sends the OTP; it never verifies a code.
+  2. Sending an OTP issues an opaque `HttpOnly` `pin_recovery_session` cookie bound to a pending `pin_reset_tokens` row for that user. The 30-second resend cooldown (`PIN_RECOVERY_COOLDOWN_SECONDS`) starts **only after Neon Auth confirms successful dispatch**; failed dispatches release the in-flight lock without consuming the cooldown. Requesting a new OTP invalidates all earlier recovery/reset sessions for the user.
+  3. `POST /api/auth/verify-secure-pin-otp` requires the pending recovery cookie, checks expiry and per-session attempt limits (`PIN_RECOVERY_MAX_OTP_ATTEMPTS`), and validates the code with Neon Auth `/email-otp/check-verification-otp` using `type: "forget-password"`. On success the pending row is atomically upgraded to a cryptographically hashed, single-use `pin_reset_session` (10-minute TTL by default) and the new PIN form is shown.
+  4. `/reset-secure-pin` calls `POST /api/auth/reset-secure-pin`, hashes the new 6-digit Secure PIN (`bcrypt`), consumes the verified reset session, and revokes all prior active JWT sessions (`user_sessions` + `revoked_tokens`).
 
 ---
 
