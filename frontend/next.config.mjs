@@ -1,5 +1,18 @@
 /** @type {import('next').NextConfig} */
 const frontendHost = process.env.VERCEL_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL || ""
+
+function sanitizeEnvValue(value) {
+  let cleaned = (value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (
+    cleaned.length >= 2 &&
+    cleaned[0] === cleaned[cleaned.length - 1] &&
+    (cleaned[0] === '"' || cleaned[0] === "'")
+  ) {
+    cleaned = cleaned.slice(1, -1).trim()
+  }
+  return cleaned
+}
+
 const configuredBackendUrls = [
   process.env.BACKEND_API_URL,
   process.env.BACKEND_API_URL_4,
@@ -8,9 +21,9 @@ const configuredBackendUrls = [
   process.env.BACKEND_API_URL_2,
   process.env.NEXT_PUBLIC_API_URL,
 ].flatMap((value) =>
-  (value || '')
+  sanitizeEnvValue(value)
     .split(',')
-    .map((entry) => entry.trim())
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
     .filter(Boolean)
 )
 

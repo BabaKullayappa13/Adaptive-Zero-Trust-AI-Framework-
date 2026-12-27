@@ -12,6 +12,8 @@ from email.message import EmailMessage
 
 import httpx
 
+from env_config import normalize_url
+
 
 class EmailDeliveryError(RuntimeError):
     pass
@@ -164,9 +166,9 @@ async def send_pin_reset_email(*, user_name: str, recipient: str, otp: str) -> N
 
 
 def reset_email_content(*, recipient: str, token: str) -> tuple[str, str, str]:
-    frontend_url = (os.getenv("FRONTEND_URL") or os.getenv("APP_URL") or "").rstrip("/")
+    frontend_url = normalize_url(os.getenv("FRONTEND_URL")) or normalize_url(os.getenv("APP_URL"))
     if not frontend_url:
-        raise EmailDeliveryError("FRONTEND_URL is not configured")
+        raise EmailDeliveryError("FRONTEND_URL is not configured or invalid")
     link = f"{frontend_url}/auth/reset-password?email={recipient}&token={token}"
     subject = "Your Adaptive Zero Trust password reset"
     text = (

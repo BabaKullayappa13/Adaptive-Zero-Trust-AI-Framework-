@@ -3,10 +3,11 @@ import fs from 'node:fs'
 import https from 'node:https'
 import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
+import { sanitizeEnvValue } from '../../../../lib/backend-url'
 
 function readRootEnvValue(keys: string[]): string {
   for (const key of keys) {
-    const val = process.env[key]?.trim()
+    const val = sanitizeEnvValue(process.env[key])
     if (val) return val
   }
   const candidates = [
@@ -25,7 +26,7 @@ function readRootEnvValue(keys: string[]): string {
         if (eqIdx <= 0) continue
         const k = trimmed.slice(0, eqIdx).trim()
         if (!keys.includes(k)) continue
-        const raw = trimmed.slice(eqIdx + 1).trim().replace(/^['"]|['"]$/g, '')
+        const raw = sanitizeEnvValue(trimmed.slice(eqIdx + 1))
         if (raw) return raw
       }
     } catch {
@@ -35,13 +36,29 @@ function readRootEnvValue(keys: string[]): string {
   return ''
 }
 
+function validateNeonAuthUrl(raw: string): string {
+  const cleaned = sanitizeEnvValue(raw).replace(/\/+$/, '')
+  if (!cleaned) return ''
+  try {
+    const parsed = new URL(cleaned)
+    if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) return ''
+    return cleaned
+  } catch {
+    return ''
+  }
+}
+
 function getNeonAuthBaseUrl(): string {
-  return readRootEnvValue([
+  for (const key of [
     'NEON_AUTH_BASE_URL',
     'NEON_AUTH_URL',
     'NEXT_PUBLIC_NEON_AUTH_URL',
     'VITE_NEON_AUTH_URL',
-  ]).replace(/\/$/, '')
+  ]) {
+    const validUrl = validateNeonAuthUrl(readRootEnvValue([key]))
+    if (validUrl) return validUrl
+  }
+  return ''
 }
 
 const DOH_CACHE = new Map<string, { ip: string; expiresAt: number }>()
@@ -153,7 +170,14 @@ async function resilientFetchUpstream(
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const neonAuthBaseUrl = getNeonAuthBaseUrl()
   if (!neonAuthBaseUrl) {
-    return NextResponse.json({ error: 'Authentication service is not configured' }, { status: 503 })
+    return NextResponse.json(
+      {
+        error: 'Authentication service is not configured correctly on the server.',
+        detail:
+          'Neon Auth URL is missing or malformed. Check NEON_AUTH_BASE_URL, NEON_AUTH_URL or NEXT_PUBLIC_NEON_AUTH_URL for line breaks or invalid characters.',
+      },
+      { status: 503 }
+    )
   }
 
   const { path } = await context.params

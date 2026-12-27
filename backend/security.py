@@ -13,27 +13,35 @@ from dotenv import load_dotenv
 from fastapi import HTTPException, Security, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from neon_network import create_resilient_sync_client, classify_neon_error, resolve_host
+from env_config import clean_env_value, env_has_control_chars, first_env_url, normalize_url
 
 load_dotenv()
 
-env_name = (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower()
-_raw_secret = os.getenv("SECRET_KEY")
+env_name = clean_env_value(os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").lower()
+_raw_secret = clean_env_value(os.getenv("SECRET_KEY"))
 if env_name in ("production", "prod"):
     if not _raw_secret or _raw_secret == "adaptive-zero-trust-ai-framework-secure-signing-key-2026":
         raise RuntimeError("[Security] FATAL: Production environment requires a strong, unique SECRET_KEY environment variable. Default fallback rejected.")
 SECRET_KEY = _raw_secret or "adaptive-zero-trust-ai-framework-secure-signing-key-2026"
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+ACCESS_TOKEN_EXPIRE_MINUTES = int(clean_env_value(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES")) or "60")
 REFRESH_TOKEN_EXPIRE_DAYS = 7
-MFA_ISSUER = os.getenv("MFA_ISSUER", "Adaptive Zero Trust AI")
+MFA_ISSUER = clean_env_value(os.getenv("MFA_ISSUER")) or "Adaptive Zero Trust AI"
 
-# Neon Auth & JWKS Configuration
-NEON_AUTH_URL = os.getenv("NEON_AUTH_URL") or os.getenv("NEON_AUTH_BASE_URL") or os.getenv("NEXT_PUBLIC_NEON_AUTH_URL", "")
-NEON_AUTH_JWKS_URL = os.getenv("NEON_AUTH_JWKS_URL", "")
+# Neon Auth & JWKS Configuration (values are normalized to ignore stray line breaks)
+NEON_AUTH_URL = first_env_url("NEON_AUTH_URL", "NEON_AUTH_BASE_URL", "NEXT_PUBLIC_NEON_AUTH_URL")
+NEON_AUTH_JWKS_URL = first_env_url("NEON_AUTH_JWKS_URL")
 if not NEON_AUTH_JWKS_URL and NEON_AUTH_URL:
-    NEON_AUTH_JWKS_URL = f"{NEON_AUTH_URL.rstrip('/')}/.well-known/jwks.json"
-NEON_AUTH_ISSUER = os.getenv("NEON_AUTH_ISSUER")
-NEON_AUTH_AUDIENCE = os.getenv("NEON_AUTH_AUDIENCE")
+    NEON_AUTH_JWKS_URL = f"{NEON_AUTH_URL}/.well-known/jwks.json"
+_NEON_AUTH_ISSUER_RAW = clean_env_value(os.getenv("NEON_AUTH_ISSUER"))
+NEON_AUTH_ISSUER = normalize_url(_NEON_AUTH_ISSUER_RAW) or (_NEON_AUTH_ISSUER_RAW.rstrip("/") or None)
+NEON_AUTH_AUDIENCE = clean_env_value(os.getenv("NEON_AUTH_AUDIENCE")) or None
+
+NEON_CONFIG_WARNINGS = [
+    f"{name} contained whitespace or control characters that were normalized at startup."
+    for name in ("NEON_AUTH_URL", "NEON_AUTH_BASE_URL", "NEON_AUTH_JWKS_URL", "NEON_AUTH_ISSUER")
+    if env_has_control_chars(name)
+]
 
 _jwks_clients: Dict[str, PyJWKClient] = {}
 
@@ -106,7 +114,8 @@ def get_jwks_status() -> Dict[str, Any]:
         "error_category": error_category,
         "error_detail": error_detail,
         "active_keys_count": active_keys,
-        "key_ids": key_ids
+        "key_ids": key_ids,
+        "config_warnings": list(NEON_CONFIG_WARNINGS),
     }
 
 
@@ -567,7 +576,7 @@ async def _authenticate_user_request(
                         raise HTTPException(status_code=401, detail="Admin session token mismatch.")
             return {
                 "id": "admin",
-                "email": user_email or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+                "email": user_email or clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal",
                 "role": "admin",
                 "session_id": str(session_id) if session_id else None,
                 "auth_source": "admin_jwt"
@@ -762,8 +771,8 @@ async def get_current_admin_user(
     2. Administrative access key header: constant-time comparison against ADMIN_ACCESS_KEY.
     3. Signed Next.js admin_session cookie (HttpOnly HMAC or JWT).
     """
-    admin_access_key = (os.getenv("ADMIN_ACCESS_KEY") or "").strip()
-    session_secret = (os.getenv("ADMIN_SESSION_SECRET") or admin_access_key or "").strip()
+    admin_access_key = clean_env_value(os.getenv("ADMIN_ACCESS_KEY"))
+    session_secret = clean_env_value(os.getenv("ADMIN_SESSION_SECRET")) or admin_access_key
     if not session_secret and env_name not in ("production", "prod"):
         session_secret = "adaptive-zero-trust-admin-session-secret-2026"
 
@@ -828,7 +837,7 @@ async def get_current_admin_user(
             if is_admin:
                 return {
                     "id": str(user_id),
-                    "email": user_email or os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+                    "email": user_email or clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal",
                     "role": "admin",
                     "session_id": str(session_id) if session_id else None,
                     "jti": token_jti,
@@ -839,12 +848,14 @@ async def get_current_admin_user(
         except Exception:
             pass
 
-    # 2. X-Admin-Access-Key / X-Admin-Key header (Constant-time comparison)
+    # 2. X-Admin-Access-Key / X-Admin-Key header (constant-time digest comparison)
     header_key = (request.headers.get("x-admin-access-key") or request.headers.get("x-admin-key") or "").strip()
-    if header_key and admin_access_key and secrets.compare_digest(header_key, admin_access_key):
+    header_digest = hashlib.sha256(header_key.encode("utf-8")).digest()
+    configured_digest = hashlib.sha256(admin_access_key.encode("utf-8")).digest()
+    if header_key and admin_access_key and secrets.compare_digest(header_digest, configured_digest):
         return {
             "id": "admin",
-            "email": os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+            "email": clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal",
             "role": "admin",
             "auth_source": "admin_access_key"
         }
@@ -867,7 +878,7 @@ async def get_current_admin_user(
                     if secrets.compare_digest(provided_sig, computed_sig):
                         return {
                             "id": "admin",
-                            "email": os.getenv("ADMIN_EMAIL", "admin@gateway.internal"),
+                            "email": clean_env_value(os.getenv("ADMIN_EMAIL")) or "admin@gateway.internal",
                             "role": "admin",
                             "auth_source": "admin_session_cookie"
                         }
