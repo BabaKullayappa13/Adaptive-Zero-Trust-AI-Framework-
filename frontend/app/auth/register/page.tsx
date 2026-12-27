@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowRight, CheckCircle2, Eye, EyeOff, Lock, Mail, RefreshCw, ShieldAlert, ShieldCheck, User, XCircle } from 'lucide-react'
-import { useAuthStore } from '@/lib/auth-store'
+import { getAuthErrorMessage, useAuthStore } from '@/lib/auth-store'
 import Link from 'next/link'
 
 export default function RegisterPage() {
@@ -74,7 +74,7 @@ export default function RegisterPage() {
         router.push('/verify-email?email=' + encodeURIComponent(email.trim()))
       }, 1400)
     } catch (err: any) {
-      setLocalError(err.message || 'Registration failed. Please try again.')
+      setLocalError(getAuthErrorMessage(err, 'Registration failed. Please try again.'))
     }
   }
 

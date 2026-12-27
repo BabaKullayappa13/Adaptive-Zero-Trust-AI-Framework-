@@ -527,7 +527,7 @@ class DatabaseManager:
                         user_id UUID REFERENCES users(id) ON DELETE CASCADE,
                         email VARCHAR(320) NOT NULL,
                         token_hash TEXT NOT NULL,
-                        recovery_code VARCHAR(10),
+                        recovery_code TEXT,
                         purpose VARCHAR(64) NOT NULL DEFAULT 'SECURE_PIN_RESET',
                         otp_hash TEXT,
                         attempts INTEGER NOT NULL DEFAULT 0,
@@ -1537,7 +1537,9 @@ class DatabaseManager:
                     "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS purpose VARCHAR(64) NOT NULL DEFAULT 'SECURE_PIN_RESET'",
                     "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS otp_hash TEXT",
                     "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
-                    "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ"
+                    "ALTER TABLE pin_reset_tokens ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ",
+                    # Recovery markers ("NEON_RECOVERY_OTP_PENDING"/"NEON_RECOVERY_OTP_VERIFIED") exceed the legacy VARCHAR(10).
+                    "ALTER TABLE pin_reset_tokens ALTER COLUMN recovery_code TYPE TEXT"
                 ]
                 for stmt in migration_statements:
                     try:

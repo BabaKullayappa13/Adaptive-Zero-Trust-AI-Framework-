@@ -44,7 +44,14 @@ from env_config import (
     normalize_origin,
     normalize_url,
     normalize_url_list,
-    validate_callback_url,
+)
+from auth_callback import (
+    environment_is_production,
+    is_local_origin,
+    origin_of,
+    primary_origin,
+    resolve_callback_url,
+    trusted_origins,
 )
 from password_reset import PasswordResetService
 from pdf_report import build_activity_statement_pdf, format_audit_reason_en, format_timestamp_ist
@@ -115,11 +122,22 @@ def _check_pin_enrollment_eligibility(
     return True, deadline
 
 NEON_AUTH_URL = first_env_url("NEON_AUTH_URL", "NEON_AUTH_BASE_URL", "NEXT_PUBLIC_NEON_AUTH_URL")
-FRONTEND_URL = normalize_url(os.getenv("FRONTEND_URL")) or "http://localhost:3000"
+FRONTEND_URLS: List[str] = []
+for _frontend_raw in normalize_url_list(os.getenv("FRONTEND_URL")) + normalize_url_list(os.getenv("APP_URL")):
+    _frontend_origin = normalize_origin(_frontend_raw)
+    if _frontend_origin and _frontend_origin not in FRONTEND_URLS:
+        FRONTEND_URLS.append(_frontend_origin)
+FRONTEND_URL = primary_origin(FRONTEND_URLS, production=environment_is_production()) or "http://localhost:3000"
 _resend_cooldowns: Dict[str, datetime] = {}
 logger = logging.getLogger("adaptive_zero_trust.auth")
 
-REGISTRATION_CALLBACK_PATH = "/verify-email"
+# Neon Auth emails link to /login after verification; the app's own OTP entry
+# screen stays on /verify-email, which is also accepted from explicit callers.
+REGISTRATION_CALLBACK_PATH = "/login"
+REGISTRATION_CALLBACK_PATHS = ("/login", "/verify-email")
+EMAIL_VERIFICATION_ROUTE = "/verify-email"
+PASSWORD_RESET_ROUTE = "/auth/reset-password"
+PIN_RESET_ROUTE = "/reset-secure-pin"
 PIN_RESET_SESSION_PURPOSE = "PIN_RESET_SESSION"
 PIN_RESET_COOKIE_NAME = "pin_reset_session"
 PIN_RECOVERY_PENDING_COOKIE_NAME = "pin_recovery_session"
@@ -377,9 +395,9 @@ _default_origins = (
 )
 _origins_env = clean_env_value(os.getenv("ALLOWED_ORIGINS")) or _default_origins
 ALLOWED_ORIGINS = normalize_url_list(_origins_env)
-_frontend_url_env = normalize_url(os.getenv("FRONTEND_URL")) or normalize_url(os.getenv("APP_URL"))
-if _frontend_url_env and _frontend_url_env not in ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS.append(_frontend_url_env)
+for _frontend_url_env in FRONTEND_URLS:
+    if _frontend_url_env and _frontend_url_env not in ALLOWED_ORIGINS:
+        ALLOWED_ORIGINS.append(_frontend_url_env)
 if not ALLOWED_ORIGINS:
     ALLOWED_ORIGINS = normalize_url_list(_default_origins)
 
@@ -594,52 +612,97 @@ def _bearer_identity_mismatch(request: Request, email_clean: str, user_id: Optio
     return False
 
 
-def _allowed_frontend_origins(request: Optional[Request] = None) -> List[str]:
+def _is_dev_environment() -> bool:
+    return not environment_is_production()
+
+
+def _configured_frontend_origins() -> List[str]:
+    frontend_candidates: List[str] = [value for value in [*FRONTEND_URLS, FRONTEND_URL] if value]
+    frontend_origins = {origin for origin in (normalize_origin(value) for value in frontend_candidates) if origin}
+    backend_origins = set()
+    for name in ("BACKEND_API_URL", "NEXT_PUBLIC_API_URL"):
+        for raw in normalize_url_list(os.getenv(name)):
+            origin = normalize_origin(raw)
+            if origin:
+                backend_origins.add(origin)
+
     origins: List[str] = []
-    for candidate in list(ALLOWED_ORIGINS) + [FRONTEND_URL]:
+    for candidate in [*list(ALLOWED_ORIGINS), *frontend_candidates]:
         origin = normalize_origin(candidate)
-        if origin and origin not in origins:
-            origins.append(origin)
-    if request is not None and _is_dev_environment():
-        req_origin = normalize_origin(request.headers.get("origin"))
-        if req_origin and re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", req_origin, re.IGNORECASE):
-            if req_origin not in origins:
-                origins.append(req_origin)
+        if not origin or origin in origins:
+            continue
+        # The API host listed in ALLOWED_ORIGINS is never a valid frontend redirect target.
+        if origin in backend_origins and origin not in frontend_origins:
+            continue
+        origins.append(origin)
     return origins
 
 
-def _is_dev_environment() -> bool:
-    return (os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development").strip().lower() not in ("production", "prod")
+def _frontend_origin_candidates() -> List[str]:
+    return [value for value in [*FRONTEND_URLS, FRONTEND_URL] if value]
 
 
-def _resolve_registration_callback_url(request: Request, requested: Optional[str]) -> Optional[str]:
-    """Validate an optional callback URL; OTP-code registrations omit callbackURL entirely."""
-    requested_value = requested.strip() if isinstance(requested, str) else requested
-    if not requested_value:
-        return None
-    normalized, reason = validate_callback_url(
-        requested_value,
-        _allowed_frontend_origins(request),
-        expected_path=REGISTRATION_CALLBACK_PATH,
+def _allowed_frontend_origins(request: Optional[Request] = None) -> List[str]:
+    return trusted_origins(
+        _configured_frontend_origins(),
+        production=environment_is_production(),
+        request_origin=request.headers.get("origin") if request is not None else None,
     )
-    if not normalized:
-        raise HTTPException(status_code=400, detail=f"Invalid callback URL: {reason}")
-    return normalized
+
+
+def _primary_frontend_origin(request: Optional[Request] = None) -> str:
+    return primary_origin(
+        _configured_frontend_origins(),
+        production=environment_is_production(),
+        frontend_origins=_frontend_origin_candidates(),
+        request_origin=request.headers.get("origin") if request is not None else None,
+    )
+
+
+def _neon_auth_headers(origin: Optional[str]) -> Dict[str, str]:
+    """Headers Neon Auth requires for origin-checked server-to-server requests."""
+    headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+    if origin:
+        headers["Origin"] = origin
+    return headers
+
+
+def _resolve_registration_callback_url(request: Request, requested: Optional[str]) -> tuple[str, str]:
+    """Resolve the absolute callback URL and matching Origin for Neon Auth sign-up."""
+    callback_url, reason = resolve_callback_url(
+        path=REGISTRATION_CALLBACK_PATH,
+        configured_origins=_configured_frontend_origins(),
+        production=environment_is_production(),
+        frontend_origins=_frontend_origin_candidates(),
+        request_origin=request.headers.get("origin"),
+        requested=requested,
+        allowed_paths=REGISTRATION_CALLBACK_PATHS,
+    )
+    if not callback_url:
+        if isinstance(requested, str) and requested.strip():
+            raise HTTPException(status_code=400, detail=f"Invalid callback URL: {reason}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Frontend callback URL is not configured for this environment. {reason}",
+        )
+    return callback_url, origin_of(callback_url)
 
 
 def _resolve_frontend_callback_url(request: Request, path: str = REGISTRATION_CALLBACK_PATH) -> str:
     """Build a validated absolute frontend URL for flows (such as email links) that require a redirect."""
-    origins = _allowed_frontend_origins(request)
-    preferred = normalize_origin(FRONTEND_URL)
-    candidates = ([preferred] if preferred in origins else []) + [o for o in origins if o != preferred]
-    for origin in candidates:
-        normalized, _ = validate_callback_url(f"{origin}{path}", origins, expected_path=path)
-        if normalized:
-            return normalized
-    raise HTTPException(
-        status_code=503,
-        detail="Frontend callback URL is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+    callback_url, reason = resolve_callback_url(
+        path=path,
+        configured_origins=_configured_frontend_origins(),
+        production=environment_is_production(),
+        frontend_origins=_frontend_origin_candidates(),
+        request_origin=request.headers.get("origin"),
     )
+    if not callback_url:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Frontend callback URL is not configured for this environment. {reason}",
+        )
+    return callback_url
 
 
 def _parse_retry_after_header(resp: Any) -> Optional[int]:
@@ -676,14 +739,24 @@ def _map_neon_recovery_otp_error(resp: Any, default_msg: str, *, stage: str) -> 
     status_code = int(getattr(resp, "status_code", 400) or 400)
     retry_after = _parse_retry_after_header(resp)
 
-    if "origin" in lowered or "callback" in lowered or err_code in ("INVALID_ORIGIN", "INVALID_CALLBACK_URL"):
-        logger.warning("Neon Auth rejected request configuration (status=%s code=%s)", status_code, err_code or "unknown")
-        fallback = (
-            "Unable to send verification code right now. Please try again later."
-            if stage == "send"
-            else "Unable to verify verification code right now. Please try again later."
+    if (
+        "origin" in lowered
+        or "callback" in lowered
+        or "redirect" in lowered
+        or err_code in ("INVALID_ORIGIN", "INVALID_CALLBACK_URL", "MISSING_ORIGIN", "INVALID_REDIRECT_URL")
+    ):
+        logger.warning(
+            "Neon Auth rejected frontend origin configuration (stage=%s status=%s code=%s)",
+            stage,
+            status_code,
+            err_code or "unknown",
         )
-        return 502, default_msg or fallback, None
+        return (
+            502,
+            "Authentication provider rejected the application origin. "
+            "Verify the frontend origin is listed in the Neon Auth allowed domains configuration.",
+            None,
+        )
 
     is_rate_limited = (
         status_code == 429
@@ -778,8 +851,8 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
     email_clean = req.email.strip().lower()
     ip_address = request.client.host if request.client else "127.0.0.1"
 
-    # Optional callbackURL is validated against trusted frontend origins before any provider call.
-    callback_url = _resolve_registration_callback_url(request, req.callback_url or req.callbackURL)
+    # Callback URL and Origin are validated against trusted frontend origins before any provider call.
+    callback_url, neon_origin = _resolve_registration_callback_url(request, req.callback_url or req.callbackURL)
 
     await enforce_rate_limit(f"register:ip:{ip_address}", "register")
     await enforce_rate_limit(f"register:email:{email_clean}", "register")
@@ -805,9 +878,8 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
         pin_hash = hash_secret_pin(req.secret_pin)
         pin_configured = True
 
-    # 2. Register with real Neon Auth. OTP-code registrations intentionally omit callbackURL:
-    # Neon Auth sends the verification code during sign-up, and the frontend owns the redirect to
-    # /verify-email, so no unvalidated callback destination ever reaches the provider.
+    # 2. Register with real Neon Auth using a validated absolute callbackURL and Origin.
+    # Neon Auth rejects requests that omit both (MISSING_ORIGIN / INVALID_CALLBACK_URL).
     if NEON_AUTH_URL:
         try:
             async with create_resilient_async_client(timeout=12.0) as client:
@@ -815,13 +887,12 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
                     "email": email_clean,
                     "password": req.password,
                     "name": req.name or "Security Operator",
+                    "callbackURL": callback_url,
                 }
-                if callback_url:
-                    signup_payload["callbackURL"] = callback_url
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/sign-up/email",
                     json=signup_payload,
-                    headers={"Content-Type": "application/json"},
+                    headers=_neon_auth_headers(neon_origin),
                 )
                 if resp.status_code not in (200, 201):
                     err_code, err_msg = _neon_error_details(resp)
@@ -833,18 +904,22 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
                     ):
                         raise HTTPException(status_code=409, detail="An account with this email address already exists.")
                     if (
-                        err_code in ("INVALID_CALLBACK_URL", "INVALID_ORIGIN")
+                        err_code in ("INVALID_CALLBACK_URL", "INVALID_ORIGIN", "MISSING_ORIGIN")
                         or "callback" in lowered
-                        or "invalid origin" in lowered
+                        or "origin" in lowered
                     ):
                         logger.warning(
-                            "Neon Auth rejected registration callback configuration (status=%s code=%s)",
+                            "Neon Auth rejected registration origin configuration (status=%s code=%s origin=%s)",
                             resp.status_code,
                             err_code or "unknown",
+                            neon_origin or "unresolved",
                         )
                         raise HTTPException(
-                            status_code=400,
-                            detail="Invalid callback URL. Verify the callback URL and the Neon Auth allowed domains configuration.",
+                            status_code=502,
+                            detail=(
+                                "Authentication provider rejected the application origin. "
+                                "Verify the frontend origin is listed in the Neon Auth allowed domains configuration."
+                            ),
                         )
                     if resp.status_code >= 500:
                         raise HTTPException(status_code=502, detail="Authentication service is temporarily unavailable. Please try again.")
@@ -890,7 +965,7 @@ async def register_user(req: UserRegisterRequest, request: Request, conn: Databa
         "email": email_clean,
         "email_verified": False,
         "secure_pin_configured": pin_configured,
-        "verification_route": REGISTRATION_CALLBACK_PATH,
+        "verification_route": EMAIL_VERIFICATION_ROUTE,
     }
 
 
@@ -964,6 +1039,7 @@ async def verify_email_endpoint(req: EmailVerifyRequest, request: Request, conn:
                 resp = await client.get(
                     f"{NEON_AUTH_URL}/verify-email",
                     params={"token": req.token, "callbackURL": callback_url},
+                    headers=_neon_auth_headers(origin_of(callback_url)),
                     follow_redirects=True
                 )
                 if resp.status_code not in (200, 302, 307):
@@ -1155,7 +1231,7 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, request
         if is_verified:
             return {"success": True, "status": "SUCCESS", "message": "Email is already verified.", "email_verified": True}
 
-        # 3. Call Neon Auth email-otp/send-verification-otp endpoint (server-to-server, no Origin header)
+        # 3. Call Neon Auth email-otp/send-verification-otp endpoint with the trusted frontend Origin
         if not NEON_AUTH_URL:
             raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured.")
 
@@ -1164,7 +1240,7 @@ async def resend_email_verification(req: ResendEmailVerificationRequest, request
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/email-otp/send-verification-otp",
                     json={"email": email_clean, "type": "email-verification"},
-                    headers={"Content-Type": "application/json"},
+                    headers=_neon_auth_headers(_primary_frontend_origin(request)),
                 )
                 if resp.status_code not in (200, 201):
                     status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
@@ -2198,6 +2274,13 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
     if not NEON_AUTH_URL:
         raise HTTPException(status_code=503, detail="Neon Auth service URL is not configured on the server.")
 
+    neon_origin = _primary_frontend_origin(request)
+    if not neon_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend origin is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+        )
+
     # General abuse quotas only; the 30-second resend cooldown starts after successful dispatch.
     await enforce_rate_limit(f"forgot_pin:ip:{ip_address}", "forgot_password")
     await enforce_rate_limit(f"forgot_pin:email:{email_clean}", "forgot_password")
@@ -2275,25 +2358,37 @@ async def forgot_secure_pin_endpoint(req: ForgotSecurePinRequest, request: Reque
         otp_expires_at = datetime.now(timezone.utc) + timedelta(seconds=PIN_RECOVERY_OTP_TTL_SECONDS)
 
         # Requesting a new OTP invalidates every previous PIN recovery/reset session for this user.
-        await conn.execute(
-            "UPDATE pin_reset_tokens SET used_at = NOW() WHERE (email = %s OR user_id = %s) AND used_at IS NULL",
-            (email_clean, user_id),
-        )
-        await conn.execute(
-            """INSERT INTO pin_reset_tokens
-               (user_id, email, token_hash, recovery_code, purpose, attempts, verified_at, expires_at, created_at)
-               VALUES (%s, %s, %s, 'NEON_RECOVERY_OTP_PENDING', %s, 0, NULL, %s, NOW())""",
-            (user_id, email_clean, pending_hash, PIN_RESET_SESSION_PURPOSE, otp_expires_at),
-        )
-        await conn.commit()
+        try:
+            await conn.execute(
+                "UPDATE pin_reset_tokens SET used_at = NOW() WHERE (email = %s OR user_id = %s) AND used_at IS NULL",
+                (email_clean, user_id),
+            )
+            await conn.execute(
+                """INSERT INTO pin_reset_tokens
+                   (user_id, email, token_hash, recovery_code, purpose, attempts, verified_at, expires_at, created_at)
+                   VALUES (%s, %s, %s, 'NEON_RECOVERY_OTP_PENDING', %s, 0, NULL, %s, NOW())""",
+                (user_id, email_clean, pending_hash, PIN_RESET_SESSION_PURPOSE, otp_expires_at),
+            )
+            await conn.commit()
+        except Exception as db_exc:
+            await conn.rollback()
+            logger.exception("Failed to persist Secure PIN recovery session (error_type=%s)", type(db_exc).__name__)
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to start Secure PIN recovery right now. Please try again later.",
+            )
+
+        recovery_payload: Dict[str, Any] = {"email": email_clean}
+        if not is_local_origin(neon_origin):
+            recovery_payload["redirectTo"] = f"{neon_origin}{PIN_RESET_ROUTE}"
 
         dispatch_ok = False
         try:
             async with create_resilient_async_client(timeout=12.0) as client:
                 resp = await client.post(
                     f"{NEON_AUTH_URL}/email-otp/request-password-reset",
-                    json={"email": email_clean},
-                    headers={"Content-Type": "application/json"},
+                    json=recovery_payload,
+                    headers=_neon_auth_headers(neon_origin),
                 )
                 if resp.status_code not in (200, 201):
                     status_out, msg_out, retry_after = _map_neon_recovery_otp_error(
@@ -2815,12 +2910,22 @@ async def forgot_password_endpoint(req: ForgotPasswordRequest, request: Request,
             detail="Neon Auth service URL is not configured on the server."
         )
 
+    neon_origin = _primary_frontend_origin(request)
+    if not neon_origin:
+        raise HTTPException(
+            status_code=503,
+            detail="Frontend origin is not configured for this environment. Set FRONTEND_URL to an allowed HTTPS origin.",
+        )
+    password_reset_payload: Dict[str, Any] = {"email": email_clean}
+    if not is_local_origin(neon_origin):
+        password_reset_payload["redirectTo"] = f"{neon_origin}{PASSWORD_RESET_ROUTE}"
+
     try:
         async with create_resilient_async_client(timeout=12.0) as client:
             resp = await client.post(
                 f"{NEON_AUTH_URL}/email-otp/request-password-reset",
-                json={"email": email_clean},
-                headers={"Content-Type": "application/json"},
+                json=password_reset_payload,
+                headers=_neon_auth_headers(neon_origin),
             )
             if resp.status_code not in (200, 201):
                 status_out, msg_out = _map_neon_otp_error(
